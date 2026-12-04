@@ -1,0 +1,780 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NUMAP In-House — ระบบบริหารใบสั่งงาน เกลี่ยมูลค่างวด และออกรายงาน Word/Excel</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="topbar-brand">
+        <div class="brand-badge">IH</div>
+        <div>
+          <h1>NUMAP In-House Manager</h1>
+          <p class="brand-sub">ระบบบริหารใบสั่งงาน • เกลี่ยมูลค่างวด • ออกรายงาน Word &amp; Excel อัตโนมัติ</p>
+        </div>
+      </div>
+      <div class="topbar-controls">
+        <label class="ctrl-group">
+          <span>โครงการ:</span>
+          <select id="projectSelect"></select>
+        </label>
+        <label class="ctrl-group">
+          <span>งวดปัจจุบัน:</span>
+          <select id="globalPeriodSelect"></select>
+        </label>
+        <button id="btnNewProject" class="btn btn-outline-light btn-sm">+ โครงการใหม่</button>
+      </div>
+    </header>
+
+    <!-- Navigation Tabs -->
+    <nav class="nav-tabs" id="mainNav">
+      <button class="nav-tab active" data-tab="dashboard">1. ภาพรวม (Dashboard)</button>
+      <button class="nav-tab" data-tab="workorders">2. ใบสั่งงาน &amp; BOQ</button>
+      <button class="nav-tab" data-tab="simulator">3. เกลี่ยมูลค่างานรายงวด (Simulator)</button>
+      <button class="nav-tab" data-tab="reports">4. ออกรายงาน Word &amp; Excel</button>
+      <button class="nav-tab" data-tab="settings">5. ตั้งค่า Unit Rate &amp; รายชื่อ</button>
+    </nav>
+
+    <!-- Main Content -->
+    <main class="main-content">
+      <!-- TAB 1: DASHBOARD -->
+      <section id="tab-dashboard" class="tab-panel active">
+        <div class="kpi-grid" id="dashboardKpis">
+          <div class="status-banner">กำลังเชื่อมต่อและโหลดข้อมูลโครงการ...</div>
+        </div>
+        <div class="dash-grid">
+          <div class="card">
+            <div class="card-header">
+              <h2>เปรียบเทียบมูลค่าผลงานรายงวด vs ยอดเบิกสัญญา &amp; เป้าหมาย (+20%)</h2>
+              <div class="legend-row">
+                <span class="leg-item"><i class="dot dot-achieved"></i>ผลงานทำได้</span>
+                <span class="leg-item"><i class="line-bill"></i>เบิกจ่าย (2.34M)</span>
+                <span class="leg-item"><i class="line-target"></i>เป้าหมาย +20% (2.80M)</span>
+              </div>
+            </div>
+            <div id="dashPeriodChart" class="chart-container"></div>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <h2>สัดส่วนมูลค่าผลงานสะสม 4 กลุ่มงาน</h2>
+            </div>
+            <div id="dashGroupBreakdown" class="group-bars"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: WORK ORDERS & BOQ -->
+      <section id="tab-workorders" class="tab-panel">
+        <div class="toolbar card">
+          <div class="toolbar-left">
+            <input type="text" id="roSearchInput" class="input" placeholder="ค้นหาเลข RO, รายละเอียด, ชื่อโครงการ, ผู้ติดต่อ..." />
+            <select id="roGroupFilter" class="select">
+              <option value="ALL">ทุกกลุ่มงาน</option>
+              <option value="DSN">DSN — ออกแบบ</option>
+              <option value="SVY">SVY — สำรวจ</option>
+              <option value="DWG">DWG — เขียนแบบ</option>
+              <option value="MMP">MMP — จัดการ/แผนที่</option>
+            </select>
+            <select id="roAgencyFilter" class="select">
+              <option value="ALL">ทุกหน่วยงาน</option>
+            </select>
+            <select id="roBoqFilter" class="select">
+              <option value="ALL">สถานะ BOQ: ทั้งหมด</option>
+              <option value="NO_BOQ">ยังไม่ใส่ BOQ / ราคา</option>
+              <option value="HAS_BOQ">มี BOQ / ประเมินราคาแล้ว</option>
+            </select>
+          </div>
+          <div class="toolbar-right">
+            <button id="btnRenumberROs" class="btn btn-outline" title="จัดเรียงเลข RO ใหม่เป็น 1, 2, 3... ตามวันที่สั่งงาน">เรียงเลข RO ตามวันที่</button>
+            <button id="btnAddRO" class="btn btn-primary">+ เปิดใบสั่งงานใหม่ (RO)</button>
+          </div>
+        </div>
+
+        <div class="card table-card">
+          <div class="table-scroll">
+            <table class="data-table" id="roTable">
+              <thead>
+                <tr>
+                  <th style="width:95px">เลขที่ RO</th>
+                  <th style="width:72px">งวดรับ</th>
+                  <th>รายละเอียดงาน / โครงการ</th>
+                  <th style="width:155px">ผู้ประสานงาน / หน่วยงาน</th>
+                  <th style="width:130px" class="text-right">มูลค่าเต็ม 100% (BOQ)</th>
+                  <th style="width:90px" class="text-center">% ทำจริง</th>
+                  <th style="width:95px" class="text-center">% เคลมสะสม</th>
+                  <th style="width:180px" class="text-center">จัดการ</th>
+                </tr>
+              </thead>
+              <tbody id="roTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: BILLING SIMULATOR -->
+      <section id="tab-simulator" class="tab-panel">
+        <!-- Real-time Target Gauge Card -->
+        <div class="card sim-gauge-card">
+          <div class="sim-top-row">
+            <div>
+              <div class="sim-title-line">
+                <h2 id="simPeriodHeading">งวดที่ 1</h2>
+                <span id="simLockBadge" class="badge badge-draft">สถานะ: ร่าง</span>
+                <span id="simDateRange" class="muted-text"></span>
+              </div>
+              <p class="muted-text" style="margin-top:4px">
+                ปรับสไลเดอร์ % เคลมในงวด หรือติ๊ก "ทดไปงวดหน้า" เพื่อเกลี่ยยอดให้สอดคล้องกับมูลค่าเบิกรายเดือน ก่อนกดยืนยันออกรายงาน
+              </p>
+            </div>
+            <div class="sim-actions">
+              <div class="auto-bal-box">
+                <label>เป้าหมาย (บาท):</label>
+                <input type="number" id="autoBalanceTarget" class="input input-sm" step="10000" />
+                <button id="btnAutoBalance" class="btn btn-accent">ช่วยเกลี่ยยอดอัตโนมัติ</button>
+              </div>
+              <button id="btnSaveClaims" class="btn btn-primary">บันทึกการปรับยอด</button>
+              <button id="btnToggleLock" class="btn btn-outline">ล็อก / ปิดงวด</button>
+            </div>
+          </div>
+
+          <div class="gauge-metrics">
+            <div class="gm-box gm-main">
+              <span class="gm-label">มูลค่ารวมที่เคลมในงวดนี้ (Real-time)</span>
+              <strong id="simTotalValue" class="gm-number">0.00 บาท</strong>
+              <span id="simStatusMsg" class="gm-sub"></span>
+            </div>
+            <div class="gm-box">
+              <span class="gm-label">เทียบยอดเบิกสัญญา (<span id="simBillAmt">2,336,184.50</span>)</span>
+              <strong id="simDiffBill" class="gm-sub-val">+0.00</strong>
+            </div>
+            <div class="gm-box">
+              <span class="gm-label">เทียบเป้าหมาย +20% (<span id="simTargetAmt">2,803,421.40</span>)</span>
+              <strong id="simDiffTarget" class="gm-sub-val">+0.00</strong>
+            </div>
+            <div class="gm-box">
+              <span class="gm-label">สัดส่วน 4 กลุ่มงานงวดนี้</span>
+              <div id="simGroupPills" class="pill-wrap"></div>
+            </div>
+          </div>
+
+          <!-- Progress Track with Contract & Target Markers -->
+          <div class="gauge-bar-wrapper">
+            <div class="gauge-track">
+              <div id="simGaugeFill" class="gauge-fill" style="width:0%"></div>
+              <div id="markerBill" class="gauge-marker marker-bill" title="ยอดเบิกตามสัญญา">
+                <span>เบิกสัญญา</span>
+              </div>
+              <div id="markerTarget" class="gauge-marker marker-target" title="เป้าหมาย +20%">
+                <span>เป้า +20%</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Simulator Filter & Table -->
+        <div class="toolbar card">
+          <div class="toolbar-left">
+            <select id="simFilterSelect" class="select">
+              <option value="ALL">แสดงทั้งหมดในงวดนี้</option>
+              <option value="ADJUSTABLE">เฉพาะงานปรับ % หลัก (DSN / SVY)</option>
+              <option value="BACKLOG">งานค้าง / ทดจากงวดก่อน</option>
+              <option value="DEFERRED">เฉพาะรายการที่กดทดไว้</option>
+            </select>
+            <input type="text" id="simSearchInput" class="input" placeholder="กรองชื่อใบงาน / เลข RO..." />
+          </div>
+          <div class="toolbar-right">
+            <span id="simDirtyNotice" class="dirty-pill hidden">มีการปรับแก้ตัวเลข — อย่าลืมกด "บันทึกการปรับยอด"</span>
+          </div>
+        </div>
+
+        <div class="card table-card">
+          <div class="table-scroll">
+            <table class="data-table sim-table">
+              <thead>
+                <tr>
+                  <th style="width:92px">RO</th>
+                  <th>งานที่ได้รับมอบหมาย / ประเภท</th>
+                  <th style="width:115px" class="text-right">มูลค่าเต็ม 100%</th>
+                  <th style="width:72px" class="text-center">ทำจริง</th>
+                  <th style="width:78px" class="text-center">ก่อนหน้า</th>
+                  <th style="width:270px">ปรับ % เคลมงวดนี้ (สูงสุดที่เหลือ)</th>
+                  <th style="width:120px" class="text-right">มูลค่างวดนี้</th>
+                  <th style="width:82px" class="text-center">สะสมรวม</th>
+                  <th style="width:95px" class="text-center">ทดงวดหน้า</th>
+                </tr>
+              </thead>
+              <tbody id="simTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: REPORTS & WORD/EXCEL EXPORT -->
+      <section id="tab-reports" class="tab-panel">
+        <div class="card export-hero">
+          <div>
+            <h2>ออกรายงานประจำเดือนอัตโนมัติ — <span id="repPeriodTitle">งวดที่ 1</span></h2>
+            <p class="muted-text" id="repDateRange">ระหว่างวันที่ ...</p>
+            <p class="muted-text" style="margin-top:6px">
+              ระบบจะนำเปอร์เซ็นต์และมูลค่าที่ปรับแต่งจากหน้า Simulator มาอัปเดตลงแม่แบบ Word (.docx พร้อมกราฟและจัดหน้าเดิม) และไฟล์ Excel ทั้ง 4 ชุดให้ตรงกัน 100%
+            </p>
+          </div>
+          <div class="export-hero-actions">
+            <button id="btnDownloadZip" class="btn btn-primary btn-lg">
+              ดาวน์โหลดชุดรายงานครบชุด (.ZIP)
+            </button>
+          </div>
+        </div>
+
+        <div class="export-files-grid">
+          <div class="card">
+            <h3>ไฟล์ Microsoft Word (.docx) — รักษาจัดหน้า &amp; อัปเดตกราฟอัตโนมัติ</h3>
+            <div class="dl-list">
+              <div class="dl-item">
+                <div><strong>สารบัญ และใบคั่นบท</strong><span>อัปเดตเลขงวดและช่วงวันที่หน้าสารบัญ</span></div>
+                <button class="btn btn-sm btn-outline dl-single" data-type="toc">โหลด .docx</button>
+              </div>
+              <div class="dl-item">
+                <div><strong>บทที่ 2: ตารางรายละเอียดงาน (2.1, 2.2, 2.3.1 + กราฟ 3 รูป)</strong><span>ตารางสรุปหน่วยงาน กลุ่มงาน กราฟแท่ง-วงกลม และลิสต์ RO</span></div>
+                <button class="btn btn-sm btn-outline dl-single" data-type="ch2_tables">โหลด .docx</button>
+              </div>
+              <div class="dl-item">
+                <div><strong>บทที่ 2: ตัวอย่างงาน (ตารางสรุปรายโครงการ 6 แถว)</strong><span>สร้างการ์ดรายละเอียดผู้ประสานงานและผลดำเนินงานครบทุก RO</span></div>
+                <button class="btn btn-sm btn-outline dl-single" data-type="ch2_samples">โหลด .docx</button>
+              </div>
+              <div class="dl-item">
+                <div><strong>บทที่ 3: งานที่ดำเนินการในงวดถัดไป</strong><span>คัดกรองงานที่ยังไม่ครบ 100% พร้อมร้อยละล่าสุด</span></div>
+                <button class="btn btn-sm btn-outline dl-single" data-type="ch3">โหลด .docx</button>
+              </div>
+              <div class="dl-item">
+                <div><strong>บทที่ 4: สรุปมูลค่าผลงานที่ดำเนินการ (+ กราฟแท่ง 11 งวด)</strong><span>ตาราง 4.1, 4.2 และอัปเดตกราฟแท่งเทียบมูลค่าสัญญา</span></div>
+                <button class="btn btn-sm btn-outline dl-single" data-type="ch4">โหลด .docx</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>ไฟล์ Microsoft Excel (.xlsx) — ซิงค์สูตรและตัวเลขตรงกัน</h3>
+            <div class="dl-list">
+              <div class="dl-item">
+                <div><strong>สรุปตาราง Report ประจำเดือน</strong><span>แทนที่ไฟล์พัก Report ตาราง 2.1, 2.2, 3.3, งานใหม่, งานค้าง</span></div>
+                <button class="btn btn-sm btn-outline dl-single" data-type="excel_summary">โหลด .xlsx</button>
+              </div>
+              <div class="dl-item">
+                <div><strong>รายการใบสั่งงาน Master (ซิงค์ % ล่าสุด)</strong><span>ชีต งานใหม่, งานค้าง, รวมงาน (=SUM), และ รายชื่อ</span></div>
+                <button class="btn btn-sm btn-outline dl-single" data-type="excel_ro">โหลด .xlsx</button>
+              </div>
+              <div class="dl-item">
+                <div><strong>สรุปมูลค่างาน 4 กลุ่ม &amp; เทียบยอดเบิก</strong><span>สรุปมูลค่างวดนี้ + ตารางเทียบเบิกรายเดือน + dsn/svy/dwg/mmp</span></div>
+                <button class="btn btn-sm btn-outline dl-single" data-type="excel_val">โหลด .xlsx</button>
+              </div>
+              <div class="dl-item">
+                <div><strong>แผนภูมิสรุปแผนงาน บทที่ 3 (Template)</strong><span>รายการงานคงค้างสำหรับแนบบทที่ 3.2</span></div>
+                <button class="btn btn-sm btn-outline dl-single" data-type="excel_schedule">โหลด .xlsx</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Live Report Preview Tables -->
+        <div class="preview-grid" id="reportPreviewArea"></div>
+      </section>
+
+      <!-- TAB 5: SETTINGS (UNIT RATES & CONTACTS) -->
+      <section id="tab-settings" class="tab-panel">
+        <div class="subtabs">
+          <button class="subtab active" data-subtab="rates">บัญชีราคาต่อหน่วย (Unit Rates)</button>
+          <button class="subtab" data-subtab="contacts">รายชื่อผู้ประสานงาน สนย.</button>
+          <button class="subtab" data-subtab="assignees">รายชื่อผู้รับผิดชอบ (Assign to)</button>
+          <button class="subtab" data-subtab="titles">ชื่อเรื่องที่ใช้บ่อย (Title)</button>
+        </div>
+
+        <div id="subtab-rates" class="subtab-panel active">
+          <div class="toolbar card">
+            <div class="toolbar-left">
+              <select id="urGroupFilter" class="select">
+                <option value="ALL">ทุกกลุ่มงาน</option>
+                <option value="DSN">DSN — ออกแบบ</option>
+                <option value="SVY">SVY — สำรวจ</option>
+                <option value="DWG">DWG — เขียนแบบ</option>
+                <option value="MMP">MMP — จัดการ</option>
+              </select>
+            </div>
+            <div class="toolbar-right">
+              <button id="btnAddRate" class="btn btn-primary">+ เพิ่มรายการ Unit Rate</button>
+            </div>
+          </div>
+          <div class="card table-card">
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>กลุ่มงาน</th>
+                    <th>หมวดหมู่</th>
+                    <th>รายการ</th>
+                    <th>หน่วย</th>
+                    <th class="text-right">ราคาต่อหน่วย</th>
+                    <th class="text-center">ตัวคูณ Inhouse</th>
+                    <th>วิธีคำนวณ</th>
+                    <th class="text-center">แก้ไข</th>
+                  </tr>
+                </thead>
+                <tbody id="ratesTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div id="subtab-contacts" class="subtab-panel">
+          <div class="toolbar card">
+            <div class="toolbar-left">
+              <input type="text" id="contactSearchInput" class="input" placeholder="ค้นหาชื่อผู้ติดต่อ หรือหน่วยงาน..." />
+            </div>
+            <div class="toolbar-right">
+              <button id="btnAddContact" class="btn btn-primary">+ เพิ่มรายชื่อผู้ติดต่อ</button>
+            </div>
+          </div>
+          <div class="card table-card">
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>ชื่อที่ใช้แสดง</th>
+                    <th>หน่วยงาน</th>
+                    <th>สังกัดย่อย</th>
+                    <th>ตำแหน่งปัจจุบัน</th>
+                    <th class="text-center" style="width:210px">จัดการ / ประวัติ</th>
+                  </tr>
+                </thead>
+                <tbody id="contactsTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div id="subtab-assignees" class="subtab-panel">
+          <div class="toolbar card">
+            <div class="toolbar-left">
+              <input type="text" id="assigneeSearchInput" class="input" placeholder="ค้นหาชื่อผู้รับผิดชอบ หรือกลุ่มงาน..." />
+            </div>
+            <div class="toolbar-right">
+              <button id="btnAddAssignee" class="btn btn-primary">+ เพิ่มผู้รับผิดชอบ</button>
+            </div>
+          </div>
+          <div class="card table-card">
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>ชื่อผู้รับผิดชอบ</th>
+                    <th style="width:160px">กลุ่มงานหลัก</th>
+                    <th>หมายเหตุ</th>
+                    <th class="text-center" style="width:150px">จัดการ</th>
+                  </tr>
+                </thead>
+                <tbody id="assigneesTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div id="subtab-titles" class="subtab-panel">
+          <div class="toolbar card">
+            <div class="toolbar-left">
+              <input type="text" id="titleSearchInput" class="input" placeholder="ค้นหาชื่อเรื่อง หรือกลุ่มงาน..." />
+            </div>
+            <div class="toolbar-right">
+              <button id="btnAddTitle" class="btn btn-primary">+ เพิ่มชื่อเรื่อง</button>
+            </div>
+          </div>
+          <div class="card table-card">
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>ชื่อเรื่อง</th>
+                    <th style="width:160px">กลุ่มงานหลัก</th>
+                    <th>หมายเหตุ</th>
+                    <th class="text-center" style="width:150px">จัดการ</th>
+                  </tr>
+                </thead>
+                <tbody id="titlesTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- MODAL: WORK ORDER + BOQ -->
+  <div id="roModal" class="modal hidden">
+    <div class="modal-backdrop"></div>
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <h3 id="roModalTitle">เปิดใบสั่งงานใหม่ (RO)</h3>
+        <button class="modal-close" data-close="roModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div id="roCopyBar" class="copy-bar hidden">
+          <span style="font-size:12.5px;font-weight:600;color:#1e3a8a;white-space:nowrap">คัดลอกข้อมูลจากใบสั่งงานเดิม:</span>
+          <select id="fCopyFromRo" class="select" style="flex:1;min-width:260px"></select>
+          <button type="button" id="btnApplyCopyRo" class="btn btn-sm btn-outline">ดึงข้อมูลมาแก้ไข</button>
+        </div>
+
+        <div class="form-grid-3">
+          <label class="field">
+            <span>กลุ่มงาน *</span>
+            <select id="fWorkGroup" class="select">
+              <option value="DSN">DSN — ออกแบบ</option>
+              <option value="SVY">SVY — สำรวจ</option>
+              <option value="DWG">DWG — เขียนแบบ</option>
+              <option value="MMP">MMP — การจัดการ/แผนที่</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>เลขที่ RO (เว้นว่างให้รันอัตโนมัติ)</span>
+            <input type="number" id="fRoNumber" class="input" min="1" />
+            <small class="muted-text" style="font-size:11px">แก้เลขเพื่อสลับ/แทรกลำดับได้ ระบบจะเลื่อนเลขที่ชนให้อัตโนมัติ</small>
+          </label>
+          <label class="field">
+            <span>งวดที่รับงาน *</span>
+            <input type="number" id="fCreatedPeriod" class="input" min="1" max="15" value="1" />
+          </label>
+        </div>
+
+        <div class="form-grid-2">
+          <div class="field">
+            <span>ชื่อเรื่อง</span>
+            <select id="fTitleSelect" class="select"></select>
+            <input type="text" id="fTitleCustom" class="input hidden" placeholder="พิมพ์ชื่อเรื่องเอง..." style="margin-top:6px" />
+          </div>
+          <label class="field">
+            <span>ชื่อโครงการ / สถานที่</span>
+            <input type="text" id="fProjectName" class="input" placeholder="เช่น ถนนเทอดไท ช่วงจากถนนราชพฤกษ์ถึงคลองด่าน" />
+          </label>
+        </div>
+
+        <label class="field">
+          <div class="field-label-row">
+            <span>รายละเอียดงานฉบับเต็ม (แสดงในตาราง 2.3.1 และรายการ RO) *</span>
+            <button type="button" id="btnSyncDesc" class="btn-link-inline">รวมจากชื่อเรื่อง + โครงการ</button>
+          </div>
+          <textarea id="fDescription" class="input" rows="2"></textarea>
+        </label>
+
+        <div class="form-grid-3">
+          <label class="field">
+            <span>ผู้ประสานงาน (เลือกเดิม หรือพิมพ์ชื่อใหม่ได้ทันที)</span>
+            <input type="text" id="fContactName" list="contactsDatalist" class="input" placeholder="พิมพ์ค้นหา หรือกรอกชื่อใหม่..." />
+            <datalist id="contactsDatalist"></datalist>
+            <small id="contactHint" class="muted-text" style="font-size:11.5px;min-height:16px"></small>
+          </label>
+          <label class="field">
+            <span>หน่วยงาน *</span>
+            <select id="fAgencyCode" class="select">
+              <option value="สวก.">สวก. (สำนักงานวิศวกรรมทาง)</option>
+              <option value="สอบ.">สอบ. (สำนักงานออกแบบ)</option>
+              <option value="สกบ.">สกบ. (สำนักงานก่อสร้างและบูรณะ)</option>
+              <option value="กสด.">กสด. (กองสำรวจและแผนที่ที่ดิน)</option>
+              <option value="สจก.">สจก. (สำนักงานจัดกรรมสิทธิ์)</option>
+              <option value="กผภ.">กผภ. (กองแผนงานและประสานสาธารณูปโภค)</option>
+              <option value="กคส.">กคส. (กองควบคุมการก่อสร้าง)</option>
+              <option value="สคอ.">สคอ. (สำนักงานควบคุมอาคาร)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>ผู้รับผิดชอบในทีม (Assign to)</span>
+            <select id="fAssignTo" class="select"></select>
+          </label>
+        </div>
+
+        <div class="form-grid-3">
+          <label class="field">
+            <span>วันที่สั่งงาน (Request Date)</span>
+            <input type="date" id="fReqDate" class="input" />
+          </label>
+          <label class="field">
+            <span>วันที่แล้วเสร็จจริง (ถ้าเสร็จ 100%)</span>
+            <input type="date" id="fCompDate" class="input" />
+          </label>
+          <label class="field">
+            <span>ความก้าวหน้าจริงของทีม (Actual %)</span>
+            <input type="number" id="fActualPct" class="input" min="0" max="100" step="5" value="100" />
+            <small id="actualPctHint" class="muted-text" style="font-size:11.5px;min-height:16px"></small>
+          </label>
+        </div>
+
+        <div class="field">
+          <span>หมายเหตุผลการดำเนินงาน (สำหรับบทที่ 2)</span>
+          <div class="result-mode-box">
+            <label class="result-option">
+              <input type="radio" name="fResultMode" value="delivered" id="fResultModeDelivered" />
+              <span>ที่ปรึกษาฯ ดำเนินการแล้วเสร็จ และจัดส่งให้เจ้าหน้าที่ กทม. เรียบร้อยแล้ว</span>
+            </label>
+            <div class="result-option">
+              <input type="radio" name="fResultMode" value="progress" id="fResultModeProgress" />
+              <div class="result-inline-fields">
+                <label for="fResultModeProgress" style="cursor:pointer">ถึงวันที่</label>
+                <input type="date" id="fResultEndDate" class="input input-sm" />
+                <span id="fResultEndDateThai" class="muted-text"></span>
+                <span>ที่ปรึกษาฯ ดำเนินการแล้วเสร็จ</span>
+                <input type="number" id="fResultPct" class="input input-sm" min="0" max="100" step="1" style="width:74px" />
+                <span>%</span>
+              </div>
+            </div>
+            <div class="result-preview">ข้อความที่จะแสดงในบทที่ 2: <strong id="fResultPreview"></strong></div>
+          </div>
+          <input type="hidden" id="fResultSummary" />
+        </div>
+
+        <!-- BOQ Calculator -->
+        <div class="boq-box">
+          <div class="boq-header">
+            <div>
+              <strong>คำนวณมูลค่างานเต็ม 100% ตามบัญชี Unit Rate (BOQ ย่อย)</strong><span id="boqGroupBadge" class="badge badge-DSN" style="margin-left:6px">DSN</span>
+              <p class="muted-text">ระบุปริมาณงานตาม Unit Rate เพื่อคำนวณมูลค่าเต็มของ RO นี้สำหรับใช้ปรับ % ใน Simulator</p>
+            </div>
+            <button type="button" id="btnAddBoqRow" class="btn btn-sm btn-outline">+ เพิ่มรายการ BOQ</button>
+          </div>
+          <div class="table-scroll">
+            <table class="data-table boq-table">
+              <thead>
+                <tr>
+                  <th>รายการตาม Unit Rate</th>
+                  <th style="width:85px">ปริมาณ</th>
+                  <th style="width:75px">หน่วย</th>
+                  <th style="width:105px">ราคา/หน่วย</th>
+                  <th style="width:115px" class="text-right">มูลค่างาน (100%)</th>
+                  <th style="width:75px">ตัวคูณ IH</th>
+                  <th style="width:120px" class="text-right">มูลค่า Inhouse (บาท)</th>
+                  <th style="width:40px"></th>
+                </tr>
+              </thead>
+              <tbody id="boqRowsBody"></tbody>
+            </table>
+          </div>
+          <div id="dsnDiscountBar" class="boq-discount-bar hidden">
+            <div class="boq-discount-left">
+              <strong>ส่วนลดปรับยอด (DSN):</strong>
+              <select id="fDsnDiscountType" class="select input-sm" style="width:auto">
+                <option value="pct">ลดเป็น %</option>
+                <option value="amount">ลดเป็นจำนวนเงิน (บาท)</option>
+              </select>
+              <input type="number" id="fDsnDiscountValue" class="input input-sm" min="0" max="100" step="1" value="0" style="width:120px" />
+              <span id="dsnDiscountUnitLabel" class="muted-text">%</span>
+              <span class="muted-text">(สำหรับงานปรับปรุง/ไม่ได้ทำแต่แรก)</span>
+            </div>
+            <div id="dsnDiscountPreview" class="boq-discount-preview"></div>
+          </div>
+          <div class="boq-footer">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <span id="boqManualLabel">กรณีไม่มีรายการ BOQ ย่อย กรอกมูลค่าประมาณการเหมาเองได้:</span>
+              <input type="number" id="fManualEst" class="input input-sm" step="1000" style="width:150px" />
+              <span id="boqDsnManualBadge" class="badge badge-DSN hidden">&times; 60% (Inhouse)</span>
+            </div>
+            <div class="boq-total-disp">
+              <div id="boqRawTotalRow" class="boq-raw-line hidden">มูลค่างานออกแบบรวม (100%): <strong id="boqRawTotalValue">0.00 บาท</strong></div>
+              <div id="boqIhBeforeRow" class="boq-raw-line hidden">มูลค่างาน Inhouse ก่อนส่วนลด: <strong id="boqIhBeforeValue">0.00 บาท</strong></div>
+              <div id="boqDiscountDeductRow" class="boq-raw-line hidden">หักส่วนลด (<span id="boqDiscountLabel"></span>): <strong id="boqDiscountDeductValue" class="neg">-0.00 บาท</strong></div>
+              <div><span id="boqFinalTotalLabel">มูลค่างานเต็ม 100%:</span> <strong id="boqTotalValue">0.00 บาท</strong></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-outline" data-close="roModal">ยกเลิก</button>
+        <button id="btnSaveRO" class="btn btn-primary">บันทึกใบสั่งงาน</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: NEW PROJECT -->
+  <div id="projModal" class="modal hidden">
+    <div class="modal-backdrop"></div>
+    <div class="modal-dialog modal-sm">
+      <div class="modal-header">
+        <h3>สร้างโครงการใหม่</h3>
+        <button class="modal-close" data-close="projModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <label class="field"><span>รหัสโครงการ (เช่น IH-29) *</span><input type="text" id="pCode" class="input" /></label>
+        <label class="field"><span>ชื่อโครงการ *</span><input type="text" id="pName" class="input" /></label>
+        <label class="field"><span>มูลค่าสัญญา (บาท)</span><input type="number" id="pContract" class="input" value="25698029.50" step="100" /></label>
+        <label class="field"><span>จำนวนงวด</span><input type="number" id="pPeriods" class="input" value="11" min="1" max="24" /></label>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-outline" data-close="projModal">ยกเลิก</button>
+        <button id="btnSaveProject" class="btn btn-primary">สร้างโครงการ</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: UNIT RATE -->
+  <div id="rateModal" class="modal hidden">
+    <div class="modal-backdrop"></div>
+    <div class="modal-dialog modal-sm">
+      <div class="modal-header">
+        <h3 id="rateModalTitle">รายการ Unit Rate</h3>
+        <button class="modal-close" data-close="rateModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <label class="field"><span>กลุ่มงาน</span>
+          <select id="urWG" class="select"><option value="DSN">DSN</option><option value="SVY">SVY</option><option value="DWG">DWG</option><option value="MMP">MMP</option></select>
+        </label>
+        <label class="field"><span>หมวดหมู่</span><input type="text" id="urCat" class="input" /></label>
+        <label class="field"><span>ชื่อรายการ *</span><input type="text" id="urName" class="input" /></label>
+        <div class="form-grid-2">
+          <label class="field"><span>หน่วย</span><input type="text" id="urUnit" class="input" /></label>
+          <label class="field"><span>ราคาต่อหน่วย (บาท)</span><input type="number" id="urPrice" class="input" step="0.01" /></label>
+        </div>
+        <div class="form-grid-2">
+          <label class="field"><span>ตัวคูณ Inhouse</span><input type="number" id="urFactor" class="input" step="0.05" value="1.0" /></label>
+          <label class="field"><span>วิธีคำนวณ</span>
+            <select id="urCalcType" class="select">
+              <option value="standard">ปกติ (ปริมาณ x ราคา x ตัวคูณ)</option>
+              <option value="svy_area_tiered">สำรวจพื้นที่ขั้นบันไดตามไร่</option>
+              <option value="building_pct">คิด % จากมูลค่าก่อสร้าง</option>
+            </select>
+          </label>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-outline" data-close="rateModal">ยกเลิก</button>
+        <button id="btnSaveRate" class="btn btn-primary">บันทึก</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: CONTACT -->
+  <div id="contactModal" class="modal hidden">
+    <div class="modal-backdrop"></div>
+    <div class="modal-dialog modal-sm">
+      <div class="modal-header">
+        <h3 id="contactModalTitle">เพิ่มรายชื่อผู้ประสานงาน</h3>
+        <button class="modal-close" data-close="contactModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <label class="field"><span>ชื่อที่ใช้แสดง (เช่น คุณสมชาย ใจดี) *</span><input type="text" id="cDisp" class="input" /></label>
+        <label class="field"><span>หน่วยงาน *</span>
+          <select id="cAg" class="select">
+            <option value="สวก.">สวก. (สำนักงานวิศวกรรมทาง)</option>
+            <option value="สอบ.">สอบ. (สำนักงานออกแบบ)</option>
+            <option value="สกบ.">สกบ. (สำนักงานก่อสร้างและบูรณะ)</option>
+            <option value="กสด.">กสด. (กองสำรวจและแผนที่ที่ดิน)</option>
+            <option value="สจก.">สจก. (สำนักงานจัดกรรมสิทธิ์)</option>
+            <option value="กผภ.">กผภ. (กองแผนงานและประสานสาธารณูปโภค)</option>
+            <option value="กคส.">กคส. (กองควบคุมการก่อสร้าง)</option>
+            <option value="สคอ.">สคอ. (สำนักงานควบคุมอาคาร)</option>
+          </select>
+        </label>
+        <label class="field"><span>สังกัดย่อย</span><input type="text" id="cSub" class="input" /></label>
+        <label class="field"><span>ตำแหน่ง</span><input type="text" id="cPos" class="input" placeholder="เช่น วิศวกรโยธาชำนาญการ" /></label>
+        <div class="form-grid-2">
+          <label class="field"><span>วันที่มีผล (ถ้ามีการย้าย)</span><input type="date" id="cEffDate" class="input" /></label>
+          <label class="field"><span>หมายเหตุ (บันทึกในประวัติ)</span><input type="text" id="cNote" class="input" placeholder="เช่น ปรับตำแหน่ง / โยกย้าย" /></label>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-outline" data-close="contactModal">ยกเลิก</button>
+        <button id="btnSaveContact" class="btn btn-primary">บันทึก</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: CONTACT HISTORY LOG -->
+  <div id="contactHistoryModal" class="modal hidden">
+    <div class="modal-backdrop"></div>
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <h3 id="contactHistTitle">ประวัติตำแหน่งและหน่วยงาน</h3>
+        <button class="modal-close" data-close="contactHistoryModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted-text" id="contactHistSub"></p>
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th style="width:145px">วันเวลาที่บันทึก</th>
+                <th style="width:110px">วันที่มีผล</th>
+                <th>หน่วยงาน</th>
+                <th>สังกัดย่อย</th>
+                <th>ตำแหน่ง</th>
+                <th>หมายเหตุ</th>
+              </tr>
+            </thead>
+            <tbody id="contactHistBody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-outline" data-close="contactHistoryModal">ปิด</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: ASSIGNEE -->
+  <div id="assigneeModal" class="modal hidden">
+    <div class="modal-backdrop"></div>
+    <div class="modal-dialog modal-sm">
+      <div class="modal-header">
+        <h3 id="assigneeModalTitle">เพิ่มผู้รับผิดชอบ</h3>
+        <button class="modal-close" data-close="assigneeModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <label class="field"><span>ชื่อผู้รับผิดชอบ (Assign to) *</span><input type="text" id="aName" class="input" placeholder="เช่น SV Team / พี่หนา" /></label>
+        <label class="field"><span>กลุ่มงานหลัก</span>
+          <select id="aWG" class="select">
+            <option value="">ทุกกลุ่มงาน</option>
+            <option value="DSN">DSN — ออกแบบ</option>
+            <option value="SVY">SVY — สำรวจ</option>
+            <option value="DWG">DWG — เขียนแบบ</option>
+            <option value="MMP">MMP — การจัดการ/แผนที่</option>
+          </select>
+        </label>
+        <label class="field"><span>หมายเหตุ</span><input type="text" id="aNote" class="input" /></label>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-outline" data-close="assigneeModal">ยกเลิก</button>
+        <button id="btnSaveAssignee" class="btn btn-primary">บันทึก</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: WORK TITLE -->
+  <div id="titleModal" class="modal hidden">
+    <div class="modal-backdrop"></div>
+    <div class="modal-dialog modal-sm">
+      <div class="modal-header">
+        <h3 id="titleModalTitle">เพิ่มชื่อเรื่อง</h3>
+        <button class="modal-close" data-close="titleModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <label class="field"><span>ชื่อเรื่อง *</span><input type="text" id="tTitle" class="input" placeholder="เช่น สำรวจจัดทำแผนที่ภูมิประเทศ" /></label>
+        <label class="field"><span>กลุ่มงานหลัก</span>
+          <select id="tWG" class="select">
+            <option value="">ทุกกลุ่มงาน</option>
+            <option value="DSN">DSN — ออกแบบ</option>
+            <option value="SVY">SVY — สำรวจ</option>
+            <option value="DWG">DWG — เขียนแบบ</option>
+            <option value="MMP">MMP — การจัดการ/แผนที่</option>
+          </select>
+        </label>
+        <label class="field"><span>หมายเหตุ</span><input type="text" id="tNote" class="input" /></label>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-outline" data-close="titleModal">ยกเลิก</button>
+        <button id="btnSaveTitle" class="btn btn-primary">บันทึก</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toastContainer" class="toast-container"></div>
+  <script src="./app.js"></script>
+</body>
+</html>
