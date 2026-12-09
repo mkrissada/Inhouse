@@ -3,7 +3,7 @@ import re
 from datetime import datetime
 import openpyxl
 from db import (
-    get_conn, init_db, seed_default_unit_rates,
+    get_conn, init_db, seed_default_unit_rates, seed_default_committees,
     normalize_agency, get_agency_full_name, calculate_boq_item_total
 )
 
@@ -482,6 +482,7 @@ def seed_all(reset=True):
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (ih28_id, pno, mlbl, dr, sd, ed, bill_amt, round(bill_amt * 1.20, 2), "draft"))
 
+    seed_default_committees(conn)
     conn.commit()
     conn.close()
     print("Seed completed successfully.")

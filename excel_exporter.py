@@ -166,6 +166,82 @@ def generate_summary_report_excel(ctx):
         ws_s.column_dimensions["D"].width = 48
         ws_s.column_dimensions["F"].width = 24
 
+    # Sheet: คณะกรรมการตรวจรับ
+    ws_cm = wb.create_sheet("คณะกรรมการตรวจรับ")
+    ws_cm["A1"] = f"รายชื่อคณะกรรมการตรวจรับพัสดุในงานจ้างที่ปรึกษา — {proj['code']} งวดที่ {pno} ({ctx['date_range_short']})"
+    ws_cm["A1"].font = FONT_TITLE
+
+    committee = ctx.get("committee")
+    if committee:
+        meta_rows = [
+            ("โครงการ", proj["name"]),
+            ("คำสั่งแต่งตั้ง", committee.get("order_no") or "-"),
+            ("สั่ง ณ วันที่", committee.get("order_date_thai") or "-"),
+            ("เรื่อง", committee.get("order_subject") or "-"),
+            ("มีผลตั้งแต่งวดที่", f"งวดที่ {committee.get('effective_from_period', 1)}"),
+        ]
+        for idx_m, (k_lbl, v_val) in enumerate(meta_rows, start=3):
+            _style_data_cell(ws_cm.cell(idx_m, 1, k_lbl), align="left", bold=True, fill=FILL_ALT)
+            ws_cm.merge_cells(start_row=idx_m, start_column=1, end_row=idx_m, end_column=2)
+            _style_data_cell(ws_cm.cell(idx_m, 2, None), align="left", bold=True, fill=FILL_ALT)
+            _style_data_cell(ws_cm.cell(idx_m, 3, v_val), align="left")
+            ws_cm.merge_cells(start_row=idx_m, start_column=3, end_row=idx_m, end_column=7)
+            for col_m in range(4, 8):
+                _style_data_cell(ws_cm.cell(idx_m, col_m, None), align="left")
+
+        hdr_row = 9
+        cm_headers = ["ลำดับ", "คำนำหน้า", "ชื่อ - สกุล", "ตำแหน่ง", "สังกัด", "ตำแหน่งในคณะกรรมการ", "หมายเหตุ"]
+        for c, h in enumerate(cm_headers, start=1):
+            ws_cm.cell(hdr_row, c, h)
+        _style_header_row(ws_cm, hdr_row, len(cm_headers))
+
+        members = committee.get("members") or []
+        for idx, m in enumerate(members, start=1):
+            rr = hdr_row + idx
+            is_chair = "ประธาน" in (m.get("role") or "")
+            vals = [
+                idx,
+                m.get("prefix") or "",
+                m.get("full_name") or "",
+                m.get("position_text") or "-",
+                m.get("agency_text") or "-",
+                m.get("role") or "กรรมการ",
+                m.get("note") or "",
+            ]
+            for c, v in enumerate(vals, start=1):
+                _style_data_cell(
+                    ws_cm.cell(rr, c, v),
+                    align="center" if c in (1, 6) else "left",
+                    bold=is_chair and c in (3, 6),
+                    fill=FILL_ALT if idx % 2 == 0 else None,
+                )
+
+        foot_r = hdr_row + len(members) + 2
+        if committee.get("duties"):
+            _style_data_cell(ws_cm.cell(foot_r, 1, "อำนาจและหน้าที่"), align="left", bold=True, fill=FILL_SUB)
+            ws_cm.merge_cells(start_row=foot_r, start_column=1, end_row=foot_r, end_column=2)
+            _style_data_cell(ws_cm.cell(foot_r, 2, None), align="left", bold=True, fill=FILL_SUB)
+            _style_data_cell(ws_cm.cell(foot_r, 3, committee["duties"]), align="left")
+            ws_cm.merge_cells(start_row=foot_r, start_column=3, end_row=foot_r, end_column=7)
+            for col_m in range(4, 8):
+                _style_data_cell(ws_cm.cell(foot_r, col_m, None), align="left")
+            foot_r += 1
+        if committee.get("signer_name") or committee.get("signer_position"):
+            signer_txt = " — ".join(x for x in [committee.get("signer_name"), committee.get("signer_position")] if x)
+            _style_data_cell(ws_cm.cell(foot_r, 1, "ผู้ลงนามคำสั่ง"), align="left", bold=True, fill=FILL_SUB)
+            ws_cm.merge_cells(start_row=foot_r, start_column=1, end_row=foot_r, end_column=2)
+            _style_data_cell(ws_cm.cell(foot_r, 2, None), align="left", bold=True, fill=FILL_SUB)
+            _style_data_cell(ws_cm.cell(foot_r, 3, signer_txt), align="left")
+            ws_cm.merge_cells(start_row=foot_r, start_column=3, end_row=foot_r, end_column=7)
+            for col_m in range(4, 8):
+                _style_data_cell(ws_cm.cell(foot_r, col_m, None), align="left")
+    else:
+        ws_cm["A3"] = f"ยังไม่ได้ระบุรายชื่อคณะกรรมการตรวจรับสำหรับโครงการ {proj['code']} งวดที่ {pno}"
+        ws_cm["A3"].font = FONT_BODY
+
+    for col_let, w in [("A", 8), ("B", 14), ("C", 28), ("D", 38), ("E", 34), ("F", 24), ("G", 24)]:
+        ws_cm.column_dimensions[col_let].width = w
+
     return _wb_to_bytes(wb)
 
 

@@ -25,7 +25,7 @@ AGENCY_FULL_NAMES = {
     "กผภ.": "กองแผนงานและประสานสาธารณูปโภค",
     "กคส.": "กองควบคุมการก่อสร้าง",
     "สคอ.": "สำนักงานควบคุมอาคาร",
-    "สก.": "สำนักงานเลขานุการกรม",
+    "สก.": "สำนักงานเลขานุการ",
     "สนย.": "สำนักการโยธา",
 }
 
@@ -44,6 +44,14 @@ GROUP_SHORT_LABELS = {
 }
 
 GROUP_ORDER = ["DSN", "SVY", "DWG", "MMP"]
+
+COMMITTEE_ROLES = [
+    "ประธานกรรมการฯ",
+    "รองประธานกรรมการ",
+    "กรรมการ",
+    "กรรมการและเลขานุการ",
+    "กรรมการและผู้ช่วยเลขานุการ",
+]
 
 
 def get_conn():
@@ -191,6 +199,37 @@ def init_db():
         note TEXT NOT NULL DEFAULT '',
         sort_order INTEGER NOT NULL DEFAULT 0
     );
+
+    CREATE TABLE IF NOT EXISTS committee_orders (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        order_no TEXT NOT NULL DEFAULT '',
+        order_date TEXT NOT NULL DEFAULT '',
+        order_title TEXT NOT NULL DEFAULT '',
+        order_subject TEXT NOT NULL DEFAULT '',
+        duties TEXT NOT NULL DEFAULT '',
+        signer_name TEXT NOT NULL DEFAULT '',
+        signer_position TEXT NOT NULL DEFAULT '',
+        effective_from_period INTEGER NOT NULL DEFAULT 1,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        note TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
+
+    CREATE TABLE IF NOT EXISTS committee_members (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        committee_order_id INTEGER NOT NULL REFERENCES committee_orders(id) ON DELETE CASCADE,
+        contact_id INTEGER REFERENCES contacts(id) ON DELETE SET NULL,
+        sort_order INTEGER NOT NULL DEFAULT 1,
+        prefix TEXT NOT NULL DEFAULT '',
+        first_name TEXT NOT NULL DEFAULT '',
+        last_name TEXT NOT NULL DEFAULT '',
+        full_name TEXT NOT NULL DEFAULT '',
+        position_text TEXT NOT NULL DEFAULT '',
+        agency_text TEXT NOT NULL DEFAULT '',
+        role TEXT NOT NULL DEFAULT 'กรรมการ',
+        note TEXT NOT NULL DEFAULT ''
+    );
     """)
     cols = {r[1] for r in cur.execute("PRAGMA table_info(work_orders)").fetchall()}
     if "contact_position" not in cols:
@@ -201,6 +240,12 @@ def init_db():
         cur.execute("ALTER TABLE work_orders ADD COLUMN discount_type TEXT NOT NULL DEFAULT 'pct'")
     if "discount_value" not in cols:
         cur.execute("ALTER TABLE work_orders ADD COLUMN discount_value REAL NOT NULL DEFAULT 0")
+    # Migrate legacy full name of สก. -> สำนักงานเลขานุการ
+    for tbl in ("contacts", "contact_history"):
+        cur.execute(
+            f"UPDATE {tbl} SET agency_full_name = ? WHERE agency_code = 'สก.' AND agency_full_name IN ('', 'สก.', 'สำนักงานเลขานุการกรม')",
+            (AGENCY_FULL_NAMES["สก."],),
+        )
     conn.commit()
     conn.close()
 
@@ -333,6 +378,129 @@ def seed_default_unit_rates(conn=None):
         conn.close()
 
 
+def compose_member_full_name(prefix, first_name, last_name, full_name=""):
+    """Build a Thai display name from prefix, first name, and last name unless already provided."""
+    explicit = (full_name or "").strip()
+    if explicit:
+        return explicit
+    pfx = (prefix or "").strip()
+    fname = (first_name or "").strip()
+    lname = (last_name or "").strip()
+    given = f"{pfx}{fname}".strip()
+    if given and lname:
+        return f"{given} {lname}"
+    return given or lname
+
+
+def seed_default_committees(conn=None):
+    """Seed the current BMA inspection committee order for IH-28 if none exist yet."""
+    close_after = False
+    if conn is None:
+        conn = get_conn()
+        close_after = True
+    cur = conn.cursor()
+    proj = cur.execute("SELECT id FROM projects WHERE code = 'IH-28'").fetchone()
+    if not proj:
+        if close_after:
+            conn.close()
+        return
+
+    existing = cur.execute(
+        "SELECT COUNT(*) FROM committee_orders WHERE project_id = ?",
+        (proj["id"],),
+    ).fetchone()[0]
+    if existing > 0:
+        if close_after:
+            conn.close()
+        return
+
+    cur.execute("""
+        INSERT INTO committee_orders (
+            project_id, order_no, order_date, order_title, order_subject,
+            duties, signer_name, signer_position, effective_from_period, is_active, note
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, (
+        proj["id"],
+        "คำสั่ง กรุงเทพมหานคร ที่ ๑๑๖/๒๕๖๙",
+        "2026-11-06",
+        "ชุดที่ 1 (คำสั่งแต่งตั้งคณะกรรมการตรวจรับชุดปัจจุบัน)",
+        "แต่งตั้ง คณะกรรมการตรวจรับพัสดุในงานจ้างที่ปรึกษา สำหรับการจ้างที่ปรึกษาเพื่อสำรวจ ออกแบบ ศึกษารายละเอียดเบื้องต้น ประเมินราคาความเหมาะสม และดำเนินการด้านสาธารณูปโภค โดยวิธีคัดเลือก",
+        "ทำการตรวจรับงานจ้างให้เป็นไปตามเงื่อนไขของสัญญาหรือข้อตกลงนั้น และให้รายงานผลการตรวจรับภายใน ๓ วันทำการนับแต่วันตรวจรับเสร็จ",
+        "นายประสิทธิ์ สถาปนฤทธิ์",
+        "รองผู้อำนวยการสำนักการโยธา ปฏิบัติราชการแทนผู้ว่าราชการกรุงเทพมหานคร",
+        1,
+        1,
+        "นำเข้าจากคำสั่งแต่งตั้งคณะกรรมการตรวจรับพัสดุฯ ชุดปัจจุบัน (สามารถแก้ไขเลขคำสั่งหรือวันที่ได้)",
+    ))
+    order_id = cur.lastrowid
+
+    default_members = [
+        (1, "นาย", "ประสิทธิ์", "สถาปนฤทธิ์", "นายประสิทธิ์ สถาปนฤทธิ์", "รองผู้อำนวยการสำนักการโยธา", "สำนักการโยธา", "ประธานกรรมการฯ"),
+        (2, "นางสาว", "หรรษา", "อมาตยกุล", "นางสาวหรรษา อมาตยกุล", "ผู้อำนวยการสำนักงานวิศวกรรมทาง", "สำนักการโยธา", "กรรมการ"),
+        (3, "นาย", "วิชัย", "กังวานศุภมงคล", "นายวิชัย กังวานศุภมงคล", "ผู้อำนวยการส่วนวิศวกรรมทาง ๑", "สำนักงานวิศวกรรมทาง สำนักการโยธา", "กรรมการ"),
+        (4, "นาย", "ธนู", "ธาระเขตต์", "นายธนู ธาระเขตต์", "ผู้อำนวยการส่วนออกแบบ ๒", "สำนักงานออกแบบ สำนักการโยธา", "กรรมการ"),
+        (5, "นาย", "ณรงค์รัฐ", "โมกขะสมิต", "นายณรงค์รัฐ โมกขะสมิต", "หัวหน้ากลุ่มงานวิศวกรรมทาง ส่วนวิศวกรรมทาง ๒", "สำนักงานวิศวกรรมทาง สำนักการโยธา", "กรรมการ"),
+        (6, "นางสาว", "กุสุมา", "เกิดกุล", "นางสาวกุสุมา เกิดกุล", "นักจัดการงานทั่วไปชำนาญการพิเศษ หัวหน้าฝ่ายบริหารงานทั่วไป", "สำนักงานวิศวกรรมทาง สำนักการโยธา", "กรรมการ"),
+    ]
+    for sort_order, pfx, fname, lname, full_nm, pos_txt, ag_txt, role in default_members:
+        c_row = cur.execute(
+            "SELECT id FROM contacts WHERE TRIM(first_name) = ? AND TRIM(last_name) = ? LIMIT 1",
+            (fname, lname),
+        ).fetchone()
+        contact_id = c_row["id"] if c_row else None
+        cur.execute("""
+            INSERT INTO committee_members (
+                committee_order_id, contact_id, sort_order, prefix, first_name, last_name,
+                full_name, position_text, agency_text, role, note
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')
+        """, (order_id, contact_id, sort_order, pfx, fname, lname, full_nm, pos_txt, ag_txt, role))
+
+    conn.commit()
+    if close_after:
+        conn.close()
+
+
+def get_committee_order_detail(conn, order_id):
+    """Fetch a single committee order along with its project metadata and ordered members."""
+    row = conn.execute("""
+        SELECT co.*, p.code AS project_code, p.name AS project_name
+        FROM committee_orders co
+        JOIN projects p ON p.id = co.project_id
+        WHERE co.id = ?
+    """, (order_id,)).fetchone()
+    if not row:
+        return None
+    detail = dict(row)
+    detail["order_date_thai"] = format_thai_full_date(row["order_date"]) if row["order_date"] else "-"
+    members = conn.execute("""
+        SELECT * FROM committee_members
+        WHERE committee_order_id = ?
+        ORDER BY sort_order ASC, id ASC
+    """, (order_id,)).fetchall()
+    detail["members"] = [dict(m) for m in members]
+    return detail
+
+
+def get_committee_for_period(conn, project_id, period_no):
+    """Resolve the active committee order effective for the given project and period_no."""
+    row = conn.execute("""
+        SELECT id FROM committee_orders
+        WHERE project_id = ? AND is_active = 1 AND effective_from_period <= ?
+        ORDER BY effective_from_period DESC, id DESC
+        LIMIT 1
+    """, (project_id, int(period_no))).fetchone()
+    if not row:
+        row = conn.execute("""
+            SELECT id FROM committee_orders
+            WHERE project_id = ? AND is_active = 1
+            ORDER BY effective_from_period ASC, id ASC
+            LIMIT 1
+        """, (project_id,)).fetchone()
+    if not row:
+        return None
+    return get_committee_order_detail(conn, row["id"])
+
+
 def ensure_dsn_unit_rates(conn=None):
     close_after = False
     if conn is None:
@@ -361,6 +529,150 @@ def ensure_dsn_unit_rates(conn=None):
         conn.close()
 
 
+def compose_member_full_name(prefix, first_name, last_name, full_name=""):
+    """Build a Thai display name from prefix, first name, and last name unless already provided."""
+    explicit = (full_name or "").strip()
+    if explicit:
+        return explicit
+    pfx = (prefix or "").strip()
+    fname = (first_name or "").strip()
+    lname = (last_name or "").strip()
+    given = f"{pfx}{fname}".strip()
+    if given and lname:
+        return f"{given} {lname}"
+    return given or lname
+
+
+def seed_default_committees(conn=None):
+    """Seed the current BMA inspection committee order for IH-28 if none exist yet."""
+    close_after = False
+    if conn is None:
+        conn = get_conn()
+        close_after = True
+    cur = conn.cursor()
+    proj = cur.execute("SELECT id FROM projects WHERE code = 'IH-28'").fetchone()
+    if not proj:
+        if close_after:
+            conn.close()
+        return
+
+    existing = cur.execute(
+        "SELECT COUNT(*) FROM committee_orders WHERE project_id = ?",
+        (proj["id"],),
+    ).fetchone()[0]
+    if existing > 0:
+        if close_after:
+            conn.close()
+        return
+
+    cur.execute("""
+        INSERT INTO committee_orders (
+            project_id, order_no, order_date, order_title, order_subject,
+            duties, signer_name, signer_position, effective_from_period, is_active, note
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, (
+        proj["id"],
+        "คำสั่ง กรุงเทพมหานคร ที่ ๑๑๖/๒๕๖๙",
+        "2026-11-06",
+        "ชุดที่ 1 (คำสั่งแต่งตั้งคณะกรรมการตรวจรับชุดปัจจุบัน)",
+        "แต่งตั้ง คณะกรรมการตรวจรับพัสดุในงานจ้างที่ปรึกษา สำหรับการจ้างที่ปรึกษาเพื่อสำรวจ ออกแบบ ศึกษารายละเอียดเบื้องต้น ประเมินราคาความเหมาะสม และดำเนินการด้านสาธารณูปโภค โดยวิธีคัดเลือก",
+        "ทำการตรวจรับงานจ้างให้เป็นไปตามเงื่อนไขของสัญญาหรือข้อตกลงนั้น และให้รายงานผลการตรวจรับภายใน ๓ วันทำการนับแต่วันตรวจรับเสร็จ",
+        "นายประสิทธิ์ สถาปนฤทธิ์",
+        "รองผู้อำนวยการสำนักการโยธา ปฏิบัติราชการแทนผู้ว่าราชการกรุงเทพมหานคร",
+        1,
+        1,
+        "นำเข้าจากคำสั่งแต่งตั้งคณะกรรมการตรวจรับพัสดุฯ ชุดปัจจุบัน (สามารถแก้ไขเลขคำสั่งหรือวันที่ได้)",
+    ))
+    order_id = cur.lastrowid
+
+    default_members = [
+        (1, "นาย", "ประสิทธิ์", "สถาปนฤทธิ์", "นายประสิทธิ์ สถาปนฤทธิ์", "รองผู้อำนวยการสำนักการโยธา", "สำนักการโยธา", "ประธานกรรมการฯ"),
+        (2, "นางสาว", "หรรษา", "อมาตยกุล", "นางสาวหรรษา อมาตยกุล", "ผู้อำนวยการสำนักงานวิศวกรรมทาง", "สำนักการโยธา", "กรรมการ"),
+        (3, "นาย", "วิชัย", "กังวานศุภมงคล", "นายวิชัย กังวานศุภมงคล", "ผู้อำนวยการส่วนวิศวกรรมทาง ๑", "สำนักงานวิศวกรรมทาง สำนักการโยธา", "กรรมการ"),
+        (4, "นาย", "ธนู", "ธาระเขตต์", "นายธนู ธาระเขตต์", "ผู้อำนวยการส่วนออกแบบ ๒", "สำนักงานออกแบบ สำนักการโยธา", "กรรมการ"),
+        (5, "นาย", "ณรงค์รัฐ", "โมกขะสมิต", "นายณรงค์รัฐ โมกขะสมิต", "หัวหน้ากลุ่มงานวิศวกรรมทาง ส่วนวิศวกรรมทาง ๒", "สำนักงานวิศวกรรมทาง สำนักการโยธา", "กรรมการ"),
+        (6, "นางสาว", "กุสุมา", "เกิดกุล", "นางสาวกุสุมา เกิดกุล", "นักจัดการงานทั่วไปชำนาญการพิเศษ หัวหน้าฝ่ายบริหารงานทั่วไป", "สำนักงานวิศวกรรมทาง สำนักการโยธา", "กรรมการ"),
+    ]
+    for sort_order, pfx, fname, lname, full_nm, pos_txt, ag_txt, role in default_members:
+        c_row = cur.execute(
+            "SELECT id FROM contacts WHERE TRIM(first_name) = ? AND TRIM(last_name) = ? LIMIT 1",
+            (fname, lname),
+        ).fetchone()
+        contact_id = c_row["id"] if c_row else None
+        cur.execute("""
+            INSERT INTO committee_members (
+                committee_order_id, contact_id, sort_order, prefix, first_name, last_name,
+                full_name, position_text, agency_text, role, note
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')
+        """, (order_id, contact_id, sort_order, pfx, fname, lname, full_nm, pos_txt, ag_txt, role))
+
+    conn.commit()
+    if close_after:
+        conn.close()
+
+
+def get_committee_order_detail(conn, order_id):
+    """Fetch a single committee order along with its project metadata and ordered members."""
+    row = conn.execute("""
+        SELECT co.*, p.code AS project_code, p.name AS project_name
+        FROM committee_orders co
+        JOIN projects p ON p.id = co.project_id
+        WHERE co.id = ?
+    """, (order_id,)).fetchone()
+    if not row:
+        return None
+    detail = dict(row)
+    detail["order_date_thai"] = format_thai_full_date(row["order_date"]) if row["order_date"] else "-"
+    members = conn.execute("""
+        SELECT * FROM committee_members
+        WHERE committee_order_id = ?
+        ORDER BY sort_order ASC, id ASC
+    """, (order_id,)).fetchall()
+    detail["members"] = [dict(m) for m in members]
+    return detail
+
+
+def get_committee_for_period(conn, project_id, period_no):
+    """Resolve the active committee order effective for the given project and period_no."""
+    row = conn.execute("""
+        SELECT id FROM committee_orders
+        WHERE project_id = ? AND is_active = 1 AND effective_from_period <= ?
+        ORDER BY effective_from_period DESC, id DESC
+        LIMIT 1
+    """, (project_id, int(period_no))).fetchone()
+    if not row:
+        row = conn.execute("""
+            SELECT id FROM committee_orders
+            WHERE project_id = ? AND is_active = 1
+            ORDER BY effective_from_period ASC, id ASC
+            LIMIT 1
+        """, (project_id,)).fetchone()
+    if not row:
+        return None
+    return get_committee_order_detail(conn, row["id"])
+
+
+ASSIGNEE_SEPARATOR = ", "
+
+
+def split_assignees(value):
+    """Split a stored assign_to value (comma separated) or list into a clean, de-duplicated list of names."""
+    if value is None:
+        return []
+    items = value if isinstance(value, (list, tuple)) else str(value).split(",")
+    result = []
+    for it in items:
+        nm = str(it or "").strip()
+        if nm and nm not in result:
+            result.append(nm)
+    return result
+
+
+def join_assignees(value):
+    """Normalize list/string of assignees into the stored ', ' separated form."""
+    return ASSIGNEE_SEPARATOR.join(split_assignees(value))
+
+
 def seed_default_assignees(conn=None):
     close_after = False
     if conn is None:
@@ -379,7 +691,12 @@ def seed_default_assignees(conn=None):
         WHERE TRIM(assign_to) != ''
         ORDER BY 1 ASC
     """).fetchall()
-    names = [r["name"] for r in rows if r["name"]]
+    names = []
+    for r in rows:
+        for nm in split_assignees(r["name"]):
+            if nm not in names:
+                names.append(nm)
+    names.sort()
     if not names:
         names = ["SV Team", "BKR", "พี่หนา", "พี่ลี", "ประชา"]
 
@@ -391,6 +708,129 @@ def seed_default_assignees(conn=None):
     conn.commit()
     if close_after:
         conn.close()
+
+
+def compose_member_full_name(prefix, first_name, last_name, full_name=""):
+    """Build a Thai display name from prefix, first name, and last name unless already provided."""
+    explicit = (full_name or "").strip()
+    if explicit:
+        return explicit
+    pfx = (prefix or "").strip()
+    fname = (first_name or "").strip()
+    lname = (last_name or "").strip()
+    given = f"{pfx}{fname}".strip()
+    if given and lname:
+        return f"{given} {lname}"
+    return given or lname
+
+
+def seed_default_committees(conn=None):
+    """Seed the current BMA inspection committee order for IH-28 if none exist yet."""
+    close_after = False
+    if conn is None:
+        conn = get_conn()
+        close_after = True
+    cur = conn.cursor()
+    proj = cur.execute("SELECT id FROM projects WHERE code = 'IH-28'").fetchone()
+    if not proj:
+        if close_after:
+            conn.close()
+        return
+
+    existing = cur.execute(
+        "SELECT COUNT(*) FROM committee_orders WHERE project_id = ?",
+        (proj["id"],),
+    ).fetchone()[0]
+    if existing > 0:
+        if close_after:
+            conn.close()
+        return
+
+    cur.execute("""
+        INSERT INTO committee_orders (
+            project_id, order_no, order_date, order_title, order_subject,
+            duties, signer_name, signer_position, effective_from_period, is_active, note
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, (
+        proj["id"],
+        "คำสั่ง กรุงเทพมหานคร ที่ ๑๑๖/๒๕๖๙",
+        "2026-11-06",
+        "ชุดที่ 1 (คำสั่งแต่งตั้งคณะกรรมการตรวจรับชุดปัจจุบัน)",
+        "แต่งตั้ง คณะกรรมการตรวจรับพัสดุในงานจ้างที่ปรึกษา สำหรับการจ้างที่ปรึกษาเพื่อสำรวจ ออกแบบ ศึกษารายละเอียดเบื้องต้น ประเมินราคาความเหมาะสม และดำเนินการด้านสาธารณูปโภค โดยวิธีคัดเลือก",
+        "ทำการตรวจรับงานจ้างให้เป็นไปตามเงื่อนไขของสัญญาหรือข้อตกลงนั้น และให้รายงานผลการตรวจรับภายใน ๓ วันทำการนับแต่วันตรวจรับเสร็จ",
+        "นายประสิทธิ์ สถาปนฤทธิ์",
+        "รองผู้อำนวยการสำนักการโยธา ปฏิบัติราชการแทนผู้ว่าราชการกรุงเทพมหานคร",
+        1,
+        1,
+        "นำเข้าจากคำสั่งแต่งตั้งคณะกรรมการตรวจรับพัสดุฯ ชุดปัจจุบัน (สามารถแก้ไขเลขคำสั่งหรือวันที่ได้)",
+    ))
+    order_id = cur.lastrowid
+
+    default_members = [
+        (1, "นาย", "ประสิทธิ์", "สถาปนฤทธิ์", "นายประสิทธิ์ สถาปนฤทธิ์", "รองผู้อำนวยการสำนักการโยธา", "สำนักการโยธา", "ประธานกรรมการฯ"),
+        (2, "นางสาว", "หรรษา", "อมาตยกุล", "นางสาวหรรษา อมาตยกุล", "ผู้อำนวยการสำนักงานวิศวกรรมทาง", "สำนักการโยธา", "กรรมการ"),
+        (3, "นาย", "วิชัย", "กังวานศุภมงคล", "นายวิชัย กังวานศุภมงคล", "ผู้อำนวยการส่วนวิศวกรรมทาง ๑", "สำนักงานวิศวกรรมทาง สำนักการโยธา", "กรรมการ"),
+        (4, "นาย", "ธนู", "ธาระเขตต์", "นายธนู ธาระเขตต์", "ผู้อำนวยการส่วนออกแบบ ๒", "สำนักงานออกแบบ สำนักการโยธา", "กรรมการ"),
+        (5, "นาย", "ณรงค์รัฐ", "โมกขะสมิต", "นายณรงค์รัฐ โมกขะสมิต", "หัวหน้ากลุ่มงานวิศวกรรมทาง ส่วนวิศวกรรมทาง ๒", "สำนักงานวิศวกรรมทาง สำนักการโยธา", "กรรมการ"),
+        (6, "นางสาว", "กุสุมา", "เกิดกุล", "นางสาวกุสุมา เกิดกุล", "นักจัดการงานทั่วไปชำนาญการพิเศษ หัวหน้าฝ่ายบริหารงานทั่วไป", "สำนักงานวิศวกรรมทาง สำนักการโยธา", "กรรมการ"),
+    ]
+    for sort_order, pfx, fname, lname, full_nm, pos_txt, ag_txt, role in default_members:
+        c_row = cur.execute(
+            "SELECT id FROM contacts WHERE TRIM(first_name) = ? AND TRIM(last_name) = ? LIMIT 1",
+            (fname, lname),
+        ).fetchone()
+        contact_id = c_row["id"] if c_row else None
+        cur.execute("""
+            INSERT INTO committee_members (
+                committee_order_id, contact_id, sort_order, prefix, first_name, last_name,
+                full_name, position_text, agency_text, role, note
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')
+        """, (order_id, contact_id, sort_order, pfx, fname, lname, full_nm, pos_txt, ag_txt, role))
+
+    conn.commit()
+    if close_after:
+        conn.close()
+
+
+def get_committee_order_detail(conn, order_id):
+    """Fetch a single committee order along with its project metadata and ordered members."""
+    row = conn.execute("""
+        SELECT co.*, p.code AS project_code, p.name AS project_name
+        FROM committee_orders co
+        JOIN projects p ON p.id = co.project_id
+        WHERE co.id = ?
+    """, (order_id,)).fetchone()
+    if not row:
+        return None
+    detail = dict(row)
+    detail["order_date_thai"] = format_thai_full_date(row["order_date"]) if row["order_date"] else "-"
+    members = conn.execute("""
+        SELECT * FROM committee_members
+        WHERE committee_order_id = ?
+        ORDER BY sort_order ASC, id ASC
+    """, (order_id,)).fetchall()
+    detail["members"] = [dict(m) for m in members]
+    return detail
+
+
+def get_committee_for_period(conn, project_id, period_no):
+    """Resolve the active committee order effective for the given project and period_no."""
+    row = conn.execute("""
+        SELECT id FROM committee_orders
+        WHERE project_id = ? AND is_active = 1 AND effective_from_period <= ?
+        ORDER BY effective_from_period DESC, id DESC
+        LIMIT 1
+    """, (project_id, int(period_no))).fetchone()
+    if not row:
+        row = conn.execute("""
+            SELECT id FROM committee_orders
+            WHERE project_id = ? AND is_active = 1
+            ORDER BY effective_from_period ASC, id ASC
+            LIMIT 1
+        """, (project_id,)).fetchone()
+    if not row:
+        return None
+    return get_committee_order_detail(conn, row["id"])
 
 
 def seed_default_work_titles(conn=None):
@@ -447,6 +887,129 @@ def seed_default_work_titles(conn=None):
     conn.commit()
     if close_after:
         conn.close()
+
+
+def compose_member_full_name(prefix, first_name, last_name, full_name=""):
+    """Build a Thai display name from prefix, first name, and last name unless already provided."""
+    explicit = (full_name or "").strip()
+    if explicit:
+        return explicit
+    pfx = (prefix or "").strip()
+    fname = (first_name or "").strip()
+    lname = (last_name or "").strip()
+    given = f"{pfx}{fname}".strip()
+    if given and lname:
+        return f"{given} {lname}"
+    return given or lname
+
+
+def seed_default_committees(conn=None):
+    """Seed the current BMA inspection committee order for IH-28 if none exist yet."""
+    close_after = False
+    if conn is None:
+        conn = get_conn()
+        close_after = True
+    cur = conn.cursor()
+    proj = cur.execute("SELECT id FROM projects WHERE code = 'IH-28'").fetchone()
+    if not proj:
+        if close_after:
+            conn.close()
+        return
+
+    existing = cur.execute(
+        "SELECT COUNT(*) FROM committee_orders WHERE project_id = ?",
+        (proj["id"],),
+    ).fetchone()[0]
+    if existing > 0:
+        if close_after:
+            conn.close()
+        return
+
+    cur.execute("""
+        INSERT INTO committee_orders (
+            project_id, order_no, order_date, order_title, order_subject,
+            duties, signer_name, signer_position, effective_from_period, is_active, note
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, (
+        proj["id"],
+        "คำสั่ง กรุงเทพมหานคร ที่ ๑๑๖/๒๕๖๙",
+        "2026-11-06",
+        "ชุดที่ 1 (คำสั่งแต่งตั้งคณะกรรมการตรวจรับชุดปัจจุบัน)",
+        "แต่งตั้ง คณะกรรมการตรวจรับพัสดุในงานจ้างที่ปรึกษา สำหรับการจ้างที่ปรึกษาเพื่อสำรวจ ออกแบบ ศึกษารายละเอียดเบื้องต้น ประเมินราคาความเหมาะสม และดำเนินการด้านสาธารณูปโภค โดยวิธีคัดเลือก",
+        "ทำการตรวจรับงานจ้างให้เป็นไปตามเงื่อนไขของสัญญาหรือข้อตกลงนั้น และให้รายงานผลการตรวจรับภายใน ๓ วันทำการนับแต่วันตรวจรับเสร็จ",
+        "นายประสิทธิ์ สถาปนฤทธิ์",
+        "รองผู้อำนวยการสำนักการโยธา ปฏิบัติราชการแทนผู้ว่าราชการกรุงเทพมหานคร",
+        1,
+        1,
+        "นำเข้าจากคำสั่งแต่งตั้งคณะกรรมการตรวจรับพัสดุฯ ชุดปัจจุบัน (สามารถแก้ไขเลขคำสั่งหรือวันที่ได้)",
+    ))
+    order_id = cur.lastrowid
+
+    default_members = [
+        (1, "นาย", "ประสิทธิ์", "สถาปนฤทธิ์", "นายประสิทธิ์ สถาปนฤทธิ์", "รองผู้อำนวยการสำนักการโยธา", "สำนักการโยธา", "ประธานกรรมการฯ"),
+        (2, "นางสาว", "หรรษา", "อมาตยกุล", "นางสาวหรรษา อมาตยกุล", "ผู้อำนวยการสำนักงานวิศวกรรมทาง", "สำนักการโยธา", "กรรมการ"),
+        (3, "นาย", "วิชัย", "กังวานศุภมงคล", "นายวิชัย กังวานศุภมงคล", "ผู้อำนวยการส่วนวิศวกรรมทาง ๑", "สำนักงานวิศวกรรมทาง สำนักการโยธา", "กรรมการ"),
+        (4, "นาย", "ธนู", "ธาระเขตต์", "นายธนู ธาระเขตต์", "ผู้อำนวยการส่วนออกแบบ ๒", "สำนักงานออกแบบ สำนักการโยธา", "กรรมการ"),
+        (5, "นาย", "ณรงค์รัฐ", "โมกขะสมิต", "นายณรงค์รัฐ โมกขะสมิต", "หัวหน้ากลุ่มงานวิศวกรรมทาง ส่วนวิศวกรรมทาง ๒", "สำนักงานวิศวกรรมทาง สำนักการโยธา", "กรรมการ"),
+        (6, "นางสาว", "กุสุมา", "เกิดกุล", "นางสาวกุสุมา เกิดกุล", "นักจัดการงานทั่วไปชำนาญการพิเศษ หัวหน้าฝ่ายบริหารงานทั่วไป", "สำนักงานวิศวกรรมทาง สำนักการโยธา", "กรรมการ"),
+    ]
+    for sort_order, pfx, fname, lname, full_nm, pos_txt, ag_txt, role in default_members:
+        c_row = cur.execute(
+            "SELECT id FROM contacts WHERE TRIM(first_name) = ? AND TRIM(last_name) = ? LIMIT 1",
+            (fname, lname),
+        ).fetchone()
+        contact_id = c_row["id"] if c_row else None
+        cur.execute("""
+            INSERT INTO committee_members (
+                committee_order_id, contact_id, sort_order, prefix, first_name, last_name,
+                full_name, position_text, agency_text, role, note
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')
+        """, (order_id, contact_id, sort_order, pfx, fname, lname, full_nm, pos_txt, ag_txt, role))
+
+    conn.commit()
+    if close_after:
+        conn.close()
+
+
+def get_committee_order_detail(conn, order_id):
+    """Fetch a single committee order along with its project metadata and ordered members."""
+    row = conn.execute("""
+        SELECT co.*, p.code AS project_code, p.name AS project_name
+        FROM committee_orders co
+        JOIN projects p ON p.id = co.project_id
+        WHERE co.id = ?
+    """, (order_id,)).fetchone()
+    if not row:
+        return None
+    detail = dict(row)
+    detail["order_date_thai"] = format_thai_full_date(row["order_date"]) if row["order_date"] else "-"
+    members = conn.execute("""
+        SELECT * FROM committee_members
+        WHERE committee_order_id = ?
+        ORDER BY sort_order ASC, id ASC
+    """, (order_id,)).fetchall()
+    detail["members"] = [dict(m) for m in members]
+    return detail
+
+
+def get_committee_for_period(conn, project_id, period_no):
+    """Resolve the active committee order effective for the given project and period_no."""
+    row = conn.execute("""
+        SELECT id FROM committee_orders
+        WHERE project_id = ? AND is_active = 1 AND effective_from_period <= ?
+        ORDER BY effective_from_period DESC, id DESC
+        LIMIT 1
+    """, (project_id, int(period_no))).fetchone()
+    if not row:
+        row = conn.execute("""
+            SELECT id FROM committee_orders
+            WHERE project_id = ? AND is_active = 1
+            ORDER BY effective_from_period ASC, id ASC
+            LIMIT 1
+        """, (project_id,)).fetchone()
+    if not row:
+        return None
+    return get_committee_order_detail(conn, row["id"])
 
 
 def format_thai_short_date(date_str):
@@ -839,4 +1402,5 @@ def get_period_context(conn, period_id):
         "date_range_long": build_date_range_long(period["start_date"], period["end_date"]),
         "date_range_short": build_date_range_short(period["start_date"], period["end_date"]),
         "short_no_prefix_range": f"{format_thai_full_date(period['start_date'])} – {format_thai_full_date(period['end_date'])}",
+        "committee": get_committee_for_period(conn, project["id"], period["period_no"]),
     }

@@ -15,10 +15,12 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 TEMPLATE_DIR = os.path.join(BASE_DIR, "templates")
 
 NS_W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+NS_R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 NS_C = "http://schemas.openxmlformats.org/drawingml/2006/chart"
 NS_A = "http://schemas.openxmlformats.org/drawingml/2006/main"
 
 W = lambda tag: f"{{{NS_W}}}{tag}"
+R = lambda tag: f"{{{NS_R}}}{tag}"
 C = lambda tag: f"{{{NS_C}}}{tag}"
 A = lambda tag: f"{{{NS_A}}}{tag}"
 
@@ -838,11 +840,373 @@ def generate_ch4_docx(ctx):
     return _dict_to_docx_bytes(zdata)
 
 
+def _ooxml_to_bytes(root, ns_map):
+    for prefix, uri in ns_map.items():
+        try:
+            ET.register_namespace(prefix, uri)
+        except ValueError:
+            pass
+    xml_body = ET.tostring(root, encoding="unicode")
+    return ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' + xml_body).encode("utf-8")
+
+
+def _add_styled_run(p_el, text, size_half_pt=30, bold=False, color=None, font_name="TH Sarabun New"):
+    r_el = ET.SubElement(p_el, W("r"))
+    rpr = ET.SubElement(r_el, W("rPr"))
+    ET.SubElement(rpr, W("rFonts"), {
+        W("ascii"): font_name,
+        W("hAnsi"): font_name,
+        W("cs"): font_name,
+    })
+    if bold:
+        ET.SubElement(rpr, W("b"))
+        ET.SubElement(rpr, W("bCs"))
+    if color:
+        ET.SubElement(rpr, W("color"), {W("val"): color})
+    ET.SubElement(rpr, W("sz"), {W("val"): str(size_half_pt)})
+    ET.SubElement(rpr, W("szCs"), {W("val"): str(size_half_pt)})
+    t_el = ET.SubElement(r_el, W("t"))
+    t_el.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+    t_el.text = str(text)
+    return r_el
+
+
+def _add_styled_p(parent, text="", align=None, space_before=0, space_after=80, line=276,
+                  size_half_pt=30, bold=False, color=None, indent_left=0, border_bottom_color=None):
+    p_el = ET.SubElement(parent, W("p"))
+    ppr = ET.SubElement(p_el, W("pPr"))
+    if border_bottom_color:
+        pbdr = ET.SubElement(ppr, W("pBdr"))
+        ET.SubElement(pbdr, W("bottom"), {
+            W("val"): "single", W("sz"): "4", W("space"): "4", W("color"): border_bottom_color
+        })
+    ET.SubElement(ppr, W("spacing"), {
+        W("before"): str(space_before),
+        W("after"): str(space_after),
+        W("line"): str(line),
+        W("lineRule"): "auto",
+    })
+    if indent_left:
+        ET.SubElement(ppr, W("ind"), {W("left"): str(indent_left)})
+    if align:
+        ET.SubElement(ppr, W("jc"), {W("val"): align})
+    if text != "":
+        _add_styled_run(p_el, text, size_half_pt=size_half_pt, bold=bold, color=color)
+    return p_el
+
+
+def _add_styled_tc(tr_el, width_dxa, lines, align="left", fill=None, bold=False,
+                   text_color=None, size_half_pt=28):
+    tc = ET.SubElement(tr_el, W("tc"))
+    tcpr = ET.SubElement(tc, W("tcPr"))
+    ET.SubElement(tcpr, W("tcW"), {W("w"): str(width_dxa), W("type"): "dxa"})
+    if fill:
+        ET.SubElement(tcpr, W("shd"), {W("val"): "clear", W("color"): "auto", W("fill"): fill})
+    tcmar = ET.SubElement(tcpr, W("tcMar"))
+    ET.SubElement(tcmar, W("top"), {W("w"): "80", W("type"): "dxa"})
+    ET.SubElement(tcmar, W("left"), {W("w"): "110", W("type"): "dxa"})
+    ET.SubElement(tcmar, W("bottom"), {W("w"): "80", W("type"): "dxa"})
+    ET.SubElement(tcmar, W("right"), {W("w"): "110", W("type"): "dxa"})
+    ET.SubElement(tcpr, W("vAlign"), {W("val"): "center"})
+
+    line_list = lines if isinstance(lines, list) else [lines]
+    if not line_list:
+        line_list = [""]
+    for idx, ln in enumerate(line_list):
+        if isinstance(ln, dict):
+            ln_txt = ln.get("text", "")
+            ln_bold = ln.get("bold", bold)
+            ln_color = ln.get("color", text_color)
+            ln_sz = ln.get("size", size_half_pt)
+        else:
+            ln_txt = str(ln)
+            ln_bold = bold
+            ln_color = text_color
+            ln_sz = size_half_pt
+        _add_styled_p(
+            tc,
+            text=ln_txt,
+            align=align,
+            space_before=0,
+            space_after=20 if idx < len(line_list) - 1 else 0,
+            line=240,
+            size_half_pt=ln_sz,
+            bold=ln_bold,
+            color=ln_color,
+        )
+    return tc
+
+
+def generate_committee_docx(ctx):
+    """Generate standalone Word (.docx) page for Inspection Committee members active in this period."""
+    pno = ctx["period"]["period_no"]
+    proj = ctx["project"]
+    committee = ctx.get("committee")
+
+    # 1. [Content_Types].xml
+    ct_ns = "http://schemas.openxmlformats.org/package/2006/content-types"
+    ct_root = ET.Element(f"{{{ct_ns}}}Types")
+    ET.SubElement(ct_root, f"{{{ct_ns}}}Default", {
+        "Extension": "rels",
+        "ContentType": "application/vnd.openxmlformats-package.relationships+xml",
+    })
+    ET.SubElement(ct_root, f"{{{ct_ns}}}Default", {
+        "Extension": "xml",
+        "ContentType": "application/xml",
+    })
+    for part_name, ctype in [
+        ("/word/document.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"),
+        ("/word/styles.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"),
+        ("/word/header1.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"),
+    ]:
+        ET.SubElement(ct_root, f"{{{ct_ns}}}Override", {"PartName": part_name, "ContentType": ctype})
+
+    # 2. _rels/.rels
+    rel_ns = "http://schemas.openxmlformats.org/package/2006/relationships"
+    root_rels = ET.Element(f"{{{rel_ns}}}Relationships")
+    ET.SubElement(root_rels, f"{{{rel_ns}}}Relationship", {
+        "Id": "rId1",
+        "Type": "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument",
+        "Target": "word/document.xml",
+    })
+
+    # 3. word/_rels/document.xml.rels
+    doc_rels = ET.Element(f"{{{rel_ns}}}Relationships")
+    ET.SubElement(doc_rels, f"{{{rel_ns}}}Relationship", {
+        "Id": "rId1",
+        "Type": "http://schemas.openxmlformats.org/officeDocument/2006/relationships/header",
+        "Target": "header1.xml",
+    })
+    ET.SubElement(doc_rels, f"{{{rel_ns}}}Relationship", {
+        "Id": "rId2",
+        "Type": "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles",
+        "Target": "styles.xml",
+    })
+
+    # 4. word/styles.xml
+    styles_root = ET.Element(W("styles"))
+    doc_defs = ET.SubElement(styles_root, W("docDefaults"))
+    rpr_def = ET.SubElement(doc_defs, W("rPrDefault"))
+    rpr_inner = ET.SubElement(rpr_def, W("rPr"))
+    ET.SubElement(rpr_inner, W("rFonts"), {
+        W("ascii"): "TH Sarabun New",
+        W("hAnsi"): "TH Sarabun New",
+        W("cs"): "TH Sarabun New",
+    })
+    ET.SubElement(rpr_inner, W("sz"), {W("val"): "32"})
+    ET.SubElement(rpr_inner, W("szCs"), {W("val"): "32"})
+    st_norm = ET.SubElement(styles_root, W("style"), {
+        W("type"): "paragraph",
+        W("default"): "1",
+        W("styleId"): "Normal",
+    })
+    ET.SubElement(st_norm, W("name"), {W("val"): "Normal"})
+
+    # 5. word/header1.xml
+    hdr_root = ET.Element(W("hdr"))
+    _add_styled_p(
+        hdr_root,
+        text=f"รายงานความก้าวหน้างวดที่ {pno} ({ctx['date_range_short']})",
+        align="right",
+        space_before=0,
+        space_after=40,
+        size_half_pt=28,
+        color="64748B",
+        border_bottom_color="CBD5E1",
+    )
+
+    # 6. word/document.xml
+    doc_root = ET.Element(W("document"))
+    body = ET.SubElement(doc_root, W("body"))
+
+    _add_styled_p(
+        body,
+        text="รายชื่อคณะกรรมการตรวจรับพัสดุในงานจ้างที่ปรึกษา",
+        align="center",
+        space_before=0,
+        space_after=40,
+        size_half_pt=36,
+        bold=True,
+        color="1E3A8A",
+    )
+    _add_styled_p(
+        body,
+        text=proj["name"],
+        align="center",
+        space_before=0,
+        space_after=40,
+        size_half_pt=32,
+        bold=True,
+        color="0F172A",
+    )
+    _add_styled_p(
+        body,
+        text=f"รายงานผลการดำเนินงานประจำเดือน งวดที่ {pno} ({ctx['date_range_long']})",
+        align="center",
+        space_before=0,
+        space_after=160,
+        size_half_pt=30,
+        color="475569",
+    )
+
+    if committee:
+        ref_txt = f"อ้างอิง: {committee.get('order_no') or '-'}"
+        if committee.get("order_date"):
+            ref_txt += f"  สั่ง ณ วันที่ {committee.get('order_date_thai', '-')}"
+        _add_styled_p(body, text=ref_txt, align="left", space_before=40, space_after=40, size_half_pt=30, bold=True)
+        if committee.get("order_subject"):
+            _add_styled_p(
+                body,
+                text=f"เรื่อง: {committee['order_subject']}",
+                align="left",
+                space_before=0,
+                space_after=140,
+                size_half_pt=28,
+                color="334155",
+            )
+
+        col_widths = [750, 2650, 4054, 1900]
+        tbl = ET.SubElement(body, W("tbl"))
+        tblpr = ET.SubElement(tbl, W("tblPr"))
+        ET.SubElement(tblpr, W("tblW"), {W("w"): str(sum(col_widths)), W("type"): "dxa"})
+        ET.SubElement(tblpr, W("tblLayout"), {W("type"): "fixed"})
+        borders = ET.SubElement(tblpr, W("tblBorders"))
+        for b_name in ("top", "left", "bottom", "right", "insideH", "insideV"):
+            ET.SubElement(borders, W(b_name), {
+                W("val"): "single", W("sz"): "4", W("space"): "0", W("color"): "BFBFBF"
+            })
+
+        tbl_grid = ET.SubElement(tbl, W("tblGrid"))
+        for cw in col_widths:
+            ET.SubElement(tbl_grid, W("gridCol"), {W("w"): str(cw)})
+
+        # Header row
+        tr_hdr = ET.SubElement(tbl, W("tr"))
+        trpr_hdr = ET.SubElement(tr_hdr, W("trPr"))
+        ET.SubElement(trpr_hdr, W("tblHeader"))
+        ET.SubElement(trpr_hdr, W("cantSplit"))
+        for cw, title, al in zip(
+            col_widths,
+            ["ลำดับ", "ชื่อ - สกุล", "ตำแหน่ง / สังกัด", "ตำแหน่งในคณะกรรมการ"],
+            ["center", "left", "left", "center"],
+        ):
+            _add_styled_tc(tr_hdr, cw, title, align=al, fill="1E3A8A", bold=True, text_color="FFFFFF", size_half_pt=30)
+
+        members = committee.get("members") or []
+        if not members:
+            tr_empty = ET.SubElement(tbl, W("tr"))
+            trpr_e = ET.SubElement(tr_empty, W("trPr"))
+            ET.SubElement(trpr_e, W("cantSplit"))
+            for cw, val in zip(col_widths, ["-", "ยังไม่มีรายชื่อกรรมการในชุดคำสั่งนี้", "-", "-"]):
+                _add_styled_tc(tr_empty, cw, val, align="center", size_half_pt=28)
+        else:
+            for idx, m in enumerate(members, start=1):
+                tr_m = ET.SubElement(tbl, W("tr"))
+                trpr_m = ET.SubElement(tr_m, W("trPr"))
+                ET.SubElement(trpr_m, W("cantSplit"))
+                fill_hex = "FFFFFF" if idx % 2 == 1 else "F8FAFC"
+                role_txt = (m.get("role") or "กรรมการ").strip()
+                is_chair = "ประธาน" in role_txt
+
+                pos_txt = (m.get("position_text") or "").strip()
+                ag_txt = (m.get("agency_text") or "").strip()
+                pos_lines = []
+                if pos_txt:
+                    pos_lines.append({"text": pos_txt, "bold": False, "color": "0F172A", "size": 28})
+                if ag_txt and not pos_txt.endswith(ag_txt) and ag_txt != pos_txt:
+                    pos_lines.append({"text": ag_txt, "bold": False, "color": "475569", "size": 26})
+                if not pos_lines:
+                    pos_lines = ["-"]
+
+                _add_styled_tc(tr_m, col_widths[0], str(idx), align="center", fill=fill_hex, size_half_pt=28)
+                _add_styled_tc(tr_m, col_widths[1], m.get("full_name") or "-", align="left", fill=fill_hex, bold=is_chair, size_half_pt=28)
+                _add_styled_tc(tr_m, col_widths[2], pos_lines, align="left", fill=fill_hex, size_half_pt=28)
+                _add_styled_tc(
+                    tr_m,
+                    col_widths[3],
+                    role_txt,
+                    align="center",
+                    fill=fill_hex,
+                    bold=is_chair,
+                    text_color="1E3A8A" if is_chair else "0F172A",
+                    size_half_pt=28,
+                )
+
+        if committee.get("duties"):
+            _add_styled_p(body, text="อำนาจและหน้าที่", align="left", space_before=180, space_after=40, size_half_pt=30, bold=True)
+            _add_styled_p(body, text=committee["duties"], align="left", space_before=0, space_after=160, size_half_pt=28, indent_left=360)
+
+        if committee.get("signer_name") or committee.get("signer_position"):
+            if committee.get("order_date"):
+                _add_styled_p(
+                    body,
+                    text=f"สั่ง ณ วันที่ {committee.get('order_date_thai', '-')}",
+                    align="right",
+                    space_before=160,
+                    space_after=120,
+                    size_half_pt=28,
+                )
+            if committee.get("signer_name"):
+                _add_styled_p(
+                    body,
+                    text=f"({committee['signer_name']})",
+                    align="right",
+                    space_before=40,
+                    space_after=20,
+                    size_half_pt=28,
+                    bold=True,
+                )
+            if committee.get("signer_position"):
+                _add_styled_p(
+                    body,
+                    text=committee["signer_position"],
+                    align="right",
+                    space_before=0,
+                    space_after=40,
+                    size_half_pt=28,
+                    color="334155",
+                )
+    else:
+        _add_styled_p(
+            body,
+            text=f'ยังไม่ได้ระบุรายชื่อคณะกรรมการตรวจรับสำหรับโครงการ {proj["code"]} งวดที่ {pno} (กรุณาเพิ่มข้อมูลในหน้า "5. ตั้งค่า > คณะกรรมการตรวจรับ")',
+            align="center",
+            space_before=240,
+            space_after=120,
+            size_half_pt=30,
+            color="B45309",
+        )
+
+    sect_pr = ET.SubElement(body, W("sectPr"))
+    ET.SubElement(sect_pr, W("headerReference"), {W("type"): "default", R("id"): "rId1"})
+    ET.SubElement(sect_pr, W("pgSz"), {W("w"): "11906", W("h"): "16838", W("code"): "9"})
+    ET.SubElement(sect_pr, W("pgMar"), {
+        W("top"): "1440",
+        W("right"): "1134",
+        W("bottom"): "1440",
+        W("left"): "1418",
+        W("header"): "720",
+        W("footer"): "720",
+        W("gutter"): "0",
+    })
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("[Content_Types].xml", _ooxml_to_bytes(ct_root, {"": ct_ns}))
+        zf.writestr("_rels/.rels", _ooxml_to_bytes(root_rels, {"": rel_ns}))
+        zf.writestr("word/_rels/document.xml.rels", _ooxml_to_bytes(doc_rels, {"": rel_ns}))
+        zf.writestr("word/styles.xml", _ooxml_to_bytes(styles_root, {"w": NS_W}))
+        zf.writestr("word/header1.xml", _ooxml_to_bytes(hdr_root, {"w": NS_W}))
+        zf.writestr("word/document.xml", _ooxml_to_bytes(doc_root, {"w": NS_W, "r": NS_R}))
+    return buf.getvalue()
+
+
 def generate_all_word_reports(ctx):
     pno = ctx["period"]["period_no"]
     code = ctx["project"]["code"]
     return {
         f"สารบัญ_{code}-งวด{pno}.docx": generate_toc_docx(ctx),
+        f"รายชื่อคณะกรรมการตรวจรับ_{code}-งวด{pno}.docx": generate_committee_docx(ctx),
         f"บทที่2_ตารางรายละเอียดงาน_{code}-งวด{pno}.docx": generate_ch2_tables_docx(ctx),
         f"บทที่2_ตัวอย่างงาน_{code}-งวด{pno}.docx": generate_ch2_samples_docx(ctx),
         f"บทที่3_งานงวดถัดไป_{code}-งวด{pno}.docx": generate_ch3_docx(ctx),

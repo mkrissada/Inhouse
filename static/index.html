@@ -239,6 +239,10 @@
                 <button class="btn btn-sm btn-outline dl-single" data-type="toc">โหลด .docx</button>
               </div>
               <div class="dl-item">
+                <div><strong>รายชื่อคณะกรรมการตรวจรับพัสดุ</strong><span>ดึงคำสั่งแต่งตั้งที่มีผลในงวดนี้ พร้อมรายชื่อ-ตำแหน่ง-อำนาจหน้าที่</span></div>
+                <button class="btn btn-sm btn-outline dl-single" data-type="committee">โหลด .docx</button>
+              </div>
+              <div class="dl-item">
                 <div><strong>บทที่ 2: ตารางรายละเอียดงาน (2.1, 2.2, 2.3.1 + กราฟ 3 รูป)</strong><span>ตารางสรุปหน่วยงาน กลุ่มงาน กราฟแท่ง-วงกลม และลิสต์ RO</span></div>
                 <button class="btn btn-sm btn-outline dl-single" data-type="ch2_tables">โหลด .docx</button>
               </div>
@@ -261,7 +265,7 @@
             <h3>ไฟล์ Microsoft Excel (.xlsx) — ซิงค์สูตรและตัวเลขตรงกัน</h3>
             <div class="dl-list">
               <div class="dl-item">
-                <div><strong>สรุปตาราง Report ประจำเดือน</strong><span>แทนที่ไฟล์พัก Report ตาราง 2.1, 2.2, 3.3, งานใหม่, งานค้าง</span></div>
+                <div><strong>สรุปตาราง Report ประจำเดือน</strong><span>แทนที่ไฟล์พัก Report ตาราง 2.1, 2.2, 3.3, งานใหม่, งานค้าง และชีตคณะกรรมการตรวจรับ</span></div>
                 <button class="btn btn-sm btn-outline dl-single" data-type="excel_summary">โหลด .xlsx</button>
               </div>
               <div class="dl-item">
@@ -291,6 +295,7 @@
           <button class="subtab" data-subtab="contacts">รายชื่อผู้ประสานงาน สนย.</button>
           <button class="subtab" data-subtab="assignees">รายชื่อผู้รับผิดชอบ (Assign to)</button>
           <button class="subtab" data-subtab="titles">ชื่อเรื่องที่ใช้บ่อย (Title)</button>
+          <button class="subtab" data-subtab="committees">คณะกรรมการตรวจรับ</button>
         </div>
 
         <div id="subtab-rates" class="subtab-panel active">
@@ -407,6 +412,22 @@
             </div>
           </div>
         </div>
+
+        <div id="subtab-committees" class="subtab-panel">
+          <div class="toolbar card">
+            <div class="toolbar-left">
+              <label style="display:flex;align-items:center;gap:8px;font-weight:600;font-size:13px">
+                <span>โครงการ:</span>
+                <select id="committeeProjectFilter" class="select"></select>
+              </label>
+              <span class="muted-text">รองรับหลายชุดคำสั่งตามงวดที่มีผล (เช่น แก้ไข/เปลี่ยนตัวกรรมการกลางโครงการ) และคัดลอกข้ามโครงการได้</span>
+            </div>
+            <div class="toolbar-right">
+              <button id="btnAddCommittee" class="btn btn-primary">+ เพิ่มชุดคำสั่งคณะกรรมการ</button>
+            </div>
+          </div>
+          <div id="committeesListContainer"></div>
+        </div>
       </section>
     </main>
   </div>
@@ -485,12 +506,14 @@
               <option value="กผภ.">กผภ. (กองแผนงานและประสานสาธารณูปโภค)</option>
               <option value="กคส.">กคส. (กองควบคุมการก่อสร้าง)</option>
               <option value="สคอ.">สคอ. (สำนักงานควบคุมอาคาร)</option>
+              <option value="สก.">สก. (สำนักงานเลขานุการ)</option>
             </select>
           </label>
-          <label class="field">
-            <span>ผู้รับผิดชอบในทีม (Assign to)</span>
-            <select id="fAssignTo" class="select"></select>
-          </label>
+          <div class="field">
+            <span>ผู้รับผิดชอบในทีม (Assign to) — เลือกได้หลายคน</span>
+            <div id="fAssignTo" class="assignee-multi"></div>
+            <small id="fAssignToSummary" class="muted-text" style="font-size:11.5px;min-height:16px"></small>
+          </div>
         </div>
 
         <div class="form-grid-3">
@@ -606,6 +629,11 @@
         <label class="field"><span>ชื่อโครงการ *</span><input type="text" id="pName" class="input" /></label>
         <label class="field"><span>มูลค่าสัญญา (บาท)</span><input type="number" id="pContract" class="input" value="25698029.50" step="100" /></label>
         <label class="field"><span>จำนวนงวด</span><input type="number" id="pPeriods" class="input" value="11" min="1" max="24" /></label>
+        <label class="field"><span>คัดลอกคณะกรรมการตรวจรับจากชุดเดิม (ไม่บังคับ)</span>
+          <select id="pCopyCommitteeFrom" class="select">
+            <option value="">-- ไม่คัดลอก (กำหนดภายหลัง) --</option>
+          </select>
+        </label>
       </div>
       <div class="modal-footer">
         <button class="btn btn-outline" data-close="projModal">ยกเลิก</button>
@@ -670,6 +698,7 @@
             <option value="กผภ.">กผภ. (กองแผนงานและประสานสาธารณูปโภค)</option>
             <option value="กคส.">กคส. (กองควบคุมการก่อสร้าง)</option>
             <option value="สคอ.">สคอ. (สำนักงานควบคุมอาคาร)</option>
+            <option value="สก.">สก. (สำนักงานเลขานุการ)</option>
           </select>
         </label>
         <label class="field"><span>สังกัดย่อย</span><input type="text" id="cSub" class="input" /></label>
@@ -770,6 +799,166 @@
       <div class="modal-footer">
         <button class="btn btn-outline" data-close="titleModal">ยกเลิก</button>
         <button id="btnSaveTitle" class="btn btn-primary">บันทึก</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: COMMITTEE ORDER + MEMBERS -->
+  <div id="committeeModal" class="modal hidden">
+    <div class="modal-backdrop"></div>
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <h3 id="committeeModalTitle">เพิ่มชุดคำสั่งคณะกรรมการตรวจรับ</h3>
+        <button class="modal-close" data-close="committeeModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div id="committeeCopyBar" class="copy-bar hidden">
+          <span style="font-size:12.5px;font-weight:600;color:#1e3a8a;white-space:nowrap">คัดลอกชุดคำสั่งจากโครงการเดิม:</span>
+          <select id="fCopyFromCommittee" class="select" style="flex:1;min-width:260px"></select>
+          <button type="button" id="btnApplyCopyCommittee" class="btn btn-sm btn-outline">ดึงข้อมูลมาแก้ไข</button>
+        </div>
+
+        <div class="form-grid-3">
+          <label class="field">
+            <span>โครงการ *</span>
+            <select id="cmProjectId" class="select"></select>
+          </label>
+          <label class="field">
+            <span>มีผลตั้งแต่งวดที่ *</span>
+            <input type="number" id="cmEffectivePeriod" class="input" min="1" max="36" value="1" />
+          </label>
+          <label class="field">
+            <span>สถานะ</span>
+            <select id="cmIsActive" class="select">
+              <option value="1">ใช้งานอยู่ (Active)</option>
+              <option value="0">เก็บถาวร (Inactive)</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="form-grid-2">
+          <label class="field">
+            <span>เลขที่คำสั่ง *</span>
+            <input type="text" id="cmOrderNo" class="input" placeholder="เช่น คำสั่ง กรุงเทพมหานคร ที่ ๑๑๖/๒๕๖๙" />
+          </label>
+          <label class="field">
+            <span>สั่ง ณ วันที่</span>
+            <input type="date" id="cmOrderDate" class="input" />
+          </label>
+        </div>
+
+        <label class="field">
+          <span>ชื่อชุดคำสั่ง *</span>
+          <input type="text" id="cmOrderTitle" class="input" placeholder="เช่น ชุดที่ 1 (คำสั่งแต่งตั้งคณะกรรมการตรวจรับชุดปัจจุบัน)" />
+        </label>
+
+        <label class="field">
+          <span>เรื่องตามคำสั่ง</span>
+          <textarea id="cmOrderSubject" class="input" rows="2" placeholder="แต่งตั้ง คณะกรรมการตรวจรับพัสดุในงานจ้างที่ปรึกษา..."></textarea>
+        </label>
+
+        <label class="field">
+          <span>อำนาจและหน้าที่</span>
+          <textarea id="cmDuties" class="input" rows="2" placeholder="ทำการตรวจรับงานจ้างให้เป็นไปตามเงื่อนไขของสัญญาหรือข้อตกลงนั้น..."></textarea>
+        </label>
+
+        <div class="form-grid-2">
+          <label class="field">
+            <span>ผู้ลงนามคำสั่ง</span>
+            <input type="text" id="cmSignerName" class="input" placeholder="เช่น นายประสิทธิ์ สถาปนฤทธิ์" />
+          </label>
+          <label class="field">
+            <span>ตำแหน่งผู้ลงนาม</span>
+            <input type="text" id="cmSignerPosition" class="input" placeholder="เช่น รองผู้อำนวยการสำนักการโยธา ปฏิบัติราชการแทนผู้ว่าราชการกรุงเทพมหานคร" />
+          </label>
+        </div>
+
+        <label class="field">
+          <span>หมายเหตุ</span>
+          <input type="text" id="cmNote" class="input" placeholder="หมายเหตุเพิ่มเติม (ถ้ามี)" />
+        </label>
+
+        <div class="boq-box">
+          <div class="boq-header">
+            <div>
+              <strong>รายชื่อคณะกรรมการในชุดคำสั่งนี้ (Snapshot ต่อคำสั่ง)</strong>
+              <p class="muted-text">แก้ไขตำแหน่ง/สังกัดของคำสั่งนี้ได้อย่างอิสระโดยไม่กระทบโครงการอื่นหรือรายงานงวดก่อนหน้า</p>
+            </div>
+            <button type="button" id="btnAddCommitteeMember" class="btn btn-sm btn-outline">+ เพิ่มแถวกรรมการ</button>
+          </div>
+          <div class="copy-bar" style="margin-bottom:10px">
+            <span style="font-size:12.5px;font-weight:600;color:#1e3a8a;white-space:nowrap">ดึงชื่อจากฐาน Contacts มาช่วยกรอก:</span>
+            <input type="text" id="cmContactPicker" list="contactsDatalist" class="input input-sm" style="flex:1;min-width:220px" placeholder="พิมพ์ค้นหาชื่อจากฐาน Contacts..." />
+            <button type="button" id="btnPickCommitteeContact" class="btn btn-sm btn-outline">+ ดึงเข้าตาราง</button>
+          </div>
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th style="width:78px">ลำดับ</th>
+                  <th style="width:88px">คำนำหน้า</th>
+                  <th style="width:120px">ชื่อ</th>
+                  <th style="width:125px">นามสกุล</th>
+                  <th>ตำแหน่งตามคำสั่ง</th>
+                  <th style="width:180px">สังกัด</th>
+                  <th style="width:155px">ตำแหน่งในคณะกรรมการ</th>
+                  <th style="width:42px"></th>
+                </tr>
+              </thead>
+              <tbody id="committeeMembersBody"></tbody>
+            </table>
+          </div>
+        </div>
+        <datalist id="committeePrefixList">
+          <option value="นาย"></option>
+          <option value="นาง"></option>
+          <option value="นางสาว"></option>
+          <option value="ว่าที่ร้อยตรี"></option>
+        </datalist>
+        <datalist id="committeeRoleList">
+          <option value="ประธานกรรมการฯ"></option>
+          <option value="รองประธานกรรมการ"></option>
+          <option value="กรรมการ"></option>
+          <option value="กรรมการและเลขานุการ"></option>
+          <option value="กรรมการและผู้ช่วยเลขานุการ"></option>
+        </datalist>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-outline" data-close="committeeModal">ยกเลิก</button>
+        <button id="btnSaveCommittee" class="btn btn-primary">บันทึกชุดคำสั่งคณะกรรมการ</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: DUPLICATE COMMITTEE -->
+  <div id="committeeDupModal" class="modal hidden">
+    <div class="modal-backdrop"></div>
+    <div class="modal-dialog modal-sm">
+      <div class="modal-header">
+        <h3>คัดลอกชุดคำสั่งคณะกรรมการ</h3>
+        <button class="modal-close" data-close="committeeDupModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <label class="field">
+          <span>ไปยังโครงการ *</span>
+          <select id="dupTargetProject" class="select"></select>
+        </label>
+        <label class="field">
+          <span>มีผลตั้งแต่งวดที่ *</span>
+          <input type="number" id="dupEffectivePeriod" class="input" min="1" max="36" value="1" />
+        </label>
+        <label class="field">
+          <span>เลขที่คำสั่งใหม่</span>
+          <input type="text" id="dupOrderNo" class="input" />
+        </label>
+        <label class="field">
+          <span>ชื่อชุดคำสั่งใหม่</span>
+          <input type="text" id="dupOrderTitle" class="input" />
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-outline" data-close="committeeDupModal">ยกเลิก</button>
+        <button id="btnConfirmDupCommittee" class="btn btn-primary">ยืนยันคัดลอก</button>
       </div>
     </div>
   </div>

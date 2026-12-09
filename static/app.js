@@ -16,6 +16,12 @@ const state = {
   editingContactId: null,
   editingAssigneeId: null,
   editingTitleId: null,
+  committees: [],
+  committeeCopySources: [],
+  committeeFilterProjectId: null,
+  editingCommitteeId: null,
+  duplicatingCommitteeId: null,
+  committeeMembersDraft: [],
   boqDraft: [],
   descManuallyEdited: false,
   resultEndDateManual: false,
@@ -399,7 +405,7 @@ function bindEvents() {
   });
 
   // New Project modal
-  $("btnNewProject").addEventListener("click", () => openModal("projModal"));
+  $("btnNewProject").addEventListener("click", openNewProjectModal);
   $("btnSaveProject").addEventListener("click", saveNewProject);
 
   // Settings
@@ -420,6 +426,28 @@ function bindEvents() {
   $("titleSearchInput").addEventListener("input", renderWorkTitlesTable);
   $("btnAddTitle").addEventListener("click", () => openTitleModal(null));
   $("btnSaveTitle").addEventListener("click", saveWorkTitle);
+  $("committeeProjectFilter").addEventListener("change", async (e) => {
+    state.committeeFilterProjectId = Number(e.target.value || 0);
+    await loadCommittees();
+  });
+  $("btnAddCommittee").addEventListener("click", () => openCommitteeModal(null));
+  $("btnAddCommitteeMember").addEventListener("click", () => {
+    addCommitteeMemberRow();
+    renderCommitteeMembersDraft();
+  });
+  $("btnPickCommitteeContact").addEventListener("click", pickContactForCommittee);
+  $("btnApplyCopyCommittee").addEventListener("click", async () => {
+    const srcId = Number($("fCopyFromCommittee").value || 0);
+    if (!srcId) return toast("กรุณาเลือกชุดคำสั่งที่ต้องการคัดลอก", "err");
+    try {
+      const res = await api(`/api/committees/${srcId}`);
+      applyCopiedCommitteeData(res.committee);
+    } catch (err) {
+      toast(err.message || "ไม่สามารถดึงข้อมูลชุดคำสั่งได้", "err");
+    }
+  });
+  $("btnSaveCommittee").addEventListener("click", saveCommitteeOrder);
+  $("btnConfirmDupCommittee").addEventListener("click", confirmDuplicateCommittee);
 }
 
 async function switchTab(tabName) {
@@ -441,6 +469,7 @@ async function refreshActiveTab() {
     renderContactsTable();
     renderAssigneesTable();
     renderWorkTitlesTable();
+    await loadCommittees();
   }
 }
 
@@ -466,6 +495,15 @@ async function loadProjects() {
   $("projectSelect").innerHTML = state.projects
     .map((p) => `<option value="${p.id}" ${p.id === state.activeProjectId ? "selected" : ""}>${esc(p.code)} — ${esc(p.name)}</option>`)
     .join("");
+  if (!state.committeeFilterProjectId || !state.projects.some((p) => p.id === state.committeeFilterProjectId)) {
+    state.committeeFilterProjectId = state.activeProjectId;
+  }
+  const cpf = $("committeeProjectFilter");
+  if (cpf) {
+    cpf.innerHTML = state.projects
+      .map((p) => `<option value="${p.id}" ${p.id === state.committeeFilterProjectId ? "selected" : ""}>${esc(p.code)} — ${esc(p.name)}</option>`)
+      .join("");
+  }
   populatePeriodSelect();
   await refreshActiveTab();
 }
@@ -483,10 +521,30 @@ function populatePeriodSelect() {
     .join("");
 }
 
+async function openNewProjectModal() {
+  $("pCode").value = "";
+  $("pName").value = "";
+  const sel = $("pCopyCommitteeFrom");
+  if (sel) {
+    sel.innerHTML = `<option value="">-- ไม่คัดลอก (กำหนดภายหลัง) --</option>`;
+    try {
+      const res = await api(`/api/committees/copy-sources?project_id=${state.activeProjectId || 0}`);
+      const sources = res.sources || [];
+      sel.innerHTML += sources.map((s) =>
+        `<option value="${s.id}">${esc(s.project_code)} • ${esc(s.order_no || s.order_title)} (${s.member_count} คน)</option>`
+      ).join("");
+    } catch {
+      // Ignore if copy sources fail to load
+    }
+  }
+  openModal("projModal");
+}
+
 async function saveNewProject() {
   const code = $("pCode").value.trim();
   const name = $("pName").value.trim();
   if (!code || !name) return toast("กรุณาระบุรหัสและชื่อโครงการ", "err");
+  const copyCommitteeId = $("pCopyCommitteeFrom")?.value ? Number($("pCopyCommitteeFrom").value) : null;
   const res = await api("/api/projects", {
     method: "POST",
     body: JSON.stringify({
@@ -494,10 +552,12 @@ async function saveNewProject() {
       name,
       contract_value: Number($("pContract").value || 25698029.50),
       total_periods: Number($("pPeriods").value || 11),
+      copy_committee_from_id: copyCommitteeId,
     }),
   });
   await api(`/api/projects/${res.id}/activate`, { method: "POST", body: "{}" });
   state.activeProjectId = res.id;
+  state.committeeFilterProjectId = res.id;
   closeModal("projModal");
   toast("สร้างโครงการใหม่เรียบร้อย");
   await loadProjects();
@@ -940,19 +1000,71 @@ function updateResultSummaryUI() {
   $("fResultPreview").textContent = txt;
 }
 
-function populateAssigneeSelect(selectedValue = "") {
-  const sel = $("fAssignTo");
-  const curVal = (selectedValue || "").trim();
-  const names = new Set(state.assignees.map((a) => a.name.trim()));
-  let opts = `<option value="">-- เลือกผู้รับผิดชอบ --</option>`;
-  opts += state.assignees.map((a) => {
-    const label = a.work_group ? `${a.name} (${a.work_group})` : a.name;
-    return `<option value="${esc(a.name)}" ${a.name.trim() === curVal ? "selected" : ""}>${esc(label)}</option>`;
-  }).join("");
-  if (curVal && !names.has(curVal)) {
-    opts += `<option value="${esc(curVal)}" selected>${esc(curVal)} (รายชื่อเดิม)</option>`;
+function parseAssignees(value) {
+  const items = Array.isArray(value) ? value : String(value || "").split(",");
+  const seen = new Set();
+  const out = [];
+  items.forEach((raw) => {
+    const nm = String(raw || "").trim();
+    if (nm && !seen.has(nm)) {
+      seen.add(nm);
+      out.push(nm);
+    }
+  });
+  return out;
+}
+
+function getSelectedAssignees() {
+  const box = $("fAssignTo");
+  if (!box) return "";
+  const checked = [...box.querySelectorAll('input[type="checkbox"]:checked')];
+  return checked.map((cb) => cb.value.trim()).filter(Boolean).join(", ");
+}
+
+window.updateAssigneeSummary = function () {
+  const box = $("fAssignTo");
+  const sumEl = $("fAssignToSummary");
+  if (!box) return;
+  const selected = [];
+  box.querySelectorAll(".assignee-chip").forEach((chip) => {
+    const cb = chip.querySelector('input[type="checkbox"]');
+    const isChecked = Boolean(cb?.checked);
+    chip.classList.toggle("checked", isChecked);
+    if (isChecked && cb.value.trim()) {
+      selected.push(cb.value.trim());
+    }
+  });
+  if (sumEl) {
+    sumEl.textContent = selected.length
+      ? `เลือกแล้ว ${selected.length} คน: ${selected.join(", ")}`
+      : "ยังไม่ระบุผู้รับผิดชอบ";
   }
-  sel.innerHTML = opts;
+};
+
+function populateAssigneeSelect(selectedValue = "") {
+  const box = $("fAssignTo");
+  if (!box) return;
+  const selectedList = parseAssignees(selectedValue);
+  const selectedSet = new Set(selectedList);
+  const knownNames = new Set(state.assignees.map((a) => a.name.trim()));
+
+  const chips = state.assignees.map((a) => {
+    const nm = a.name.trim();
+    const checked = selectedSet.has(nm);
+    const label = a.work_group ? `${nm} (${a.work_group})` : nm;
+    return `<label class="assignee-chip ${checked ? "checked" : ""}"><input type="checkbox" value="${esc(nm)}" ${checked ? "checked" : ""} onchange="updateAssigneeSummary()" /><span>${esc(label)}</span></label>`;
+  });
+
+  selectedList.forEach((nm) => {
+    if (!knownNames.has(nm)) {
+      chips.push(`<label class="assignee-chip checked"><input type="checkbox" value="${esc(nm)}" checked onchange="updateAssigneeSummary()" /><span>${esc(nm)} (รายชื่อเดิม)</span></label>`);
+    }
+  });
+
+  box.innerHTML = chips.length
+    ? chips.join("")
+    : `<span class="muted-text" style="font-size:12px">ยังไม่มีรายชื่อผู้รับผิดชอบ (เพิ่มได้ที่หน้า 5. ตั้งค่า)</span>`;
+  updateAssigneeSummary();
 }
 
 function onContactNameInput() {
@@ -1277,7 +1389,7 @@ async function saveWorkOrder() {
     description: desc,
     contact_name: $("fContactName").value.trim(),
     agency_code: $("fAgencyCode").value,
-    assign_to: $("fAssignTo").value.trim(),
+    assign_to: getSelectedAssignees(),
     request_date: $("fReqDate").value,
     complete_date: $("fCompDate").value,
     actual_pct: actualPct,
@@ -1566,8 +1678,66 @@ async function loadReportPreview() {
   const t22 = d.table_2_2;
   const t41 = d.table_4_1;
   const t42 = d.table_4_2;
+  const cm = d.committee;
+
+  const committeePreviewHtml = cm
+    ? `
+      <div class="card committee-preview-card">
+        <div class="card-header" style="margin-bottom:10px">
+          <div>
+            <h3>พรีวิว คณะกรรมการตรวจรับพัสดุ (มีผลในงวดที่ ${d.period.period_no})</h3>
+            <p class="muted-text" style="margin-top:2px">
+              <strong>${esc(cm.order_no || cm.order_title)}</strong>
+              ${cm.order_date ? ` • สั่ง ณ วันที่ ${esc(cm.order_date_thai)}` : ""}
+              ${cm.order_title ? ` • ${esc(cm.order_title)}` : ""}
+              • มีผลตั้งแต่งวดที่ ${cm.effective_from_period}
+            </p>
+          </div>
+          <button type="button" class="btn btn-sm btn-outline" onclick="goToCommitteeSettings(${d.project.id})">จัดการคณะกรรมการตรวจรับ</button>
+        </div>
+        ${cm.order_subject ? `<p class="muted-text" style="margin-bottom:10px">เรื่อง: ${esc(cm.order_subject)}</p>` : ""}
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th style="width:65px" class="text-center">ลำดับ</th>
+                <th style="width:240px">ชื่อ - สกุล</th>
+                <th>ตำแหน่ง / สังกัด</th>
+                <th style="width:180px" class="text-center">ตำแหน่งในคณะกรรมการ</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${(cm.members || []).map((m, idx) => {
+                const isChair = String(m.role || "").includes("ประธาน");
+                const posLine = [m.position_text, m.agency_text && !(m.position_text || "").endsWith(m.agency_text) ? m.agency_text : ""].filter(Boolean).join(" • ");
+                return `
+                  <tr>
+                    <td class="text-center">${idx + 1}</td>
+                    <td><strong>${esc(m.full_name)}</strong></td>
+                    <td>${esc(posLine || "-")}</td>
+                    <td class="text-center"><span class="badge ${isChair ? "badge-chair" : "badge-member"}">${esc(m.role)}</span></td>
+                  </tr>
+                `;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `
+    : `
+      <div class="card committee-preview-card">
+        <div class="card-header" style="margin-bottom:4px">
+          <div>
+            <h3>พรีวิว คณะกรรมการตรวจรับพัสดุ (งวดที่ ${d.period.period_no})</h3>
+            <p class="muted-text" style="margin-top:4px">ยังไม่ได้ระบุชุดคำสั่งคณะกรรมการตรวจรับสำหรับโครงการ ${esc(d.project.code)} — สามารถเพิ่มใหม่หรือคัดลอกจากโครงการอื่นได้ทันที</p>
+          </div>
+          <button type="button" class="btn btn-sm btn-primary" onclick="goToCommitteeSettings(${d.project.id})">+ เพิ่ม/คัดลอกคณะกรรมการตรวจรับ</button>
+        </div>
+      </div>
+    `;
 
   $("reportPreviewArea").innerHTML = `
+    ${committeePreviewHtml}
     <div class="card">
       <h3>พรีวิว ตาราง 2.1: ปริมาณงานแยกตามหน่วยงาน</h3>
       <div class="table-scroll" style="margin-top:10px">
@@ -1947,6 +2117,401 @@ window.deleteWorkTitle = async function (id) {
   toast("ลบชื่อเรื่องเรียบร้อย");
   await loadWorkTitles();
   renderWorkTitlesTable();
+};
+
+// ================= INSPECTION COMMITTEES =================
+window.goToCommitteeSettings = async function (projectId) {
+  if (projectId) {
+    state.committeeFilterProjectId = Number(projectId);
+    if ($("committeeProjectFilter")) {
+      $("committeeProjectFilter").value = String(state.committeeFilterProjectId);
+    }
+  }
+  await switchTab("settings");
+  document.querySelectorAll(".subtab").forEach((b) => b.classList.remove("active"));
+  document.querySelectorAll(".subtab-panel").forEach((p) => p.classList.remove("active"));
+  document.querySelector('.subtab[data-subtab="committees"]')?.classList.add("active");
+  $("subtab-committees")?.classList.add("active");
+  await loadCommittees();
+};
+
+async function loadCommittees() {
+  const pid = Number($("committeeProjectFilter")?.value || state.committeeFilterProjectId || state.activeProjectId || 0);
+  if (!pid) {
+    state.committees = [];
+    renderCommitteesList();
+    return;
+  }
+  state.committeeFilterProjectId = pid;
+  const res = await api(`/api/projects/${pid}/committees`);
+  state.committees = res.committees || [];
+  renderCommitteesList();
+}
+
+function computeCommitteeEffectiveRanges(orders) {
+  const activeSorted = orders
+    .filter((o) => Number(o.is_active) === 1)
+    .slice()
+    .sort((a, b) => (a.effective_from_period - b.effective_from_period) || (a.id - b.id));
+  const ranges = {};
+  activeSorted.forEach((o, i) => {
+    const startP = Number(o.effective_from_period || 1);
+    const next = activeSorted[i + 1];
+    if (next && Number(next.effective_from_period) > startP) {
+      const endP = Number(next.effective_from_period) - 1;
+      ranges[o.id] = endP === startP ? `ใช้กับงวดที่ ${startP}` : `ใช้กับงวดที่ ${startP}–${endP}`;
+    } else {
+      ranges[o.id] = `ใช้กับงวดที่ ${startP} เป็นต้นไป`;
+    }
+  });
+  return ranges;
+}
+
+function renderCommitteesList() {
+  const container = $("committeesListContainer");
+  if (!container) return;
+  const orders = state.committees || [];
+  if (!orders.length) {
+    container.innerHTML = `
+      <div class="card">
+        <div class="status-banner" style="box-shadow:none;border:none;padding:18px">
+          <strong>ยังไม่มีชุดคำสั่งคณะกรรมการตรวจรับในโครงการนี้</strong>
+          <div class="muted-text">กดปุ่ม <strong>+ เพิ่มชุดคำสั่งคณะกรรมการ</strong> ด้านบน เพื่อสร้างใหม่หรือคัดลอกจากโครงการเดิม</div>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  const ranges = computeCommitteeEffectiveRanges(orders);
+  container.innerHTML = orders.map((o) => {
+    const isActive = Number(o.is_active) === 1;
+    const rangeLabel = isActive ? (ranges[o.id] || `มีผลตั้งแต่งวดที่ ${o.effective_from_period}`) : "เก็บถาวร (Inactive)";
+    const members = o.members || [];
+    return `
+      <div class="committee-card ${isActive ? "" : "inactive"}">
+        <div class="committee-card-head">
+          <div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <strong style="font-size:15.5px">${esc(o.order_title || o.order_no || "ชุดคำสั่ง")}</strong>
+              <span class="badge ${isActive ? "badge-locked" : "badge-defer"}">${esc(rangeLabel)}</span>
+              <span class="badge badge-new">${members.length} ท่าน</span>
+            </div>
+            <div class="muted-text" style="margin-top:4px">
+              <strong>${esc(o.order_no || "-")}</strong>
+              ${o.order_date ? ` • สั่ง ณ วันที่ ${esc(o.order_date_thai)}` : ""}
+            </div>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" class="btn btn-sm btn-outline" onclick="openCommitteeModal(${o.id})">แก้ไข</button>
+            <button type="button" class="btn btn-sm btn-outline" onclick="openDuplicateCommitteeModal(${o.id})">คัดลอกไปชุด/โครงการอื่น</button>
+            <button type="button" class="btn btn-sm btn-danger-ghost" onclick="deleteCommitteeOrder(${o.id})">ลบ</button>
+          </div>
+        </div>
+        <div class="committee-meta-grid">
+          <div><strong>เรื่อง:</strong> ${esc(o.order_subject || "-")}</div>
+          <div><strong>อำนาจและหน้าที่:</strong> ${esc(o.duties || "-")}</div>
+          <div><strong>ผู้ลงนาม:</strong> ${esc(o.signer_name || "-")}${o.signer_position ? ` (${esc(o.signer_position)})` : ""}</div>
+          ${o.note ? `<div><strong>หมายเหตุ:</strong> ${esc(o.note)}</div>` : ""}
+        </div>
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th style="width:60px" class="text-center">ลำดับ</th>
+                <th style="width:230px">ชื่อ - สกุล</th>
+                <th>ตำแหน่งตามคำสั่ง</th>
+                <th style="width:230px">สังกัด</th>
+                <th style="width:175px" class="text-center">ตำแหน่งในคณะกรรมการ</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${members.length ? members.map((m, idx) => {
+                const isChair = String(m.role || "").includes("ประธาน");
+                return `
+                  <tr>
+                    <td class="text-center">${idx + 1}</td>
+                    <td><strong>${esc(m.full_name)}</strong></td>
+                    <td>${esc(m.position_text || "-")}</td>
+                    <td>${esc(m.agency_text || "-")}</td>
+                    <td class="text-center"><span class="badge ${isChair ? "badge-chair" : "badge-member"}">${esc(m.role)}</span></td>
+                  </tr>
+                `;
+              }).join("") : `<tr><td colspan="5" class="text-center muted-text">ยังไม่มีรายชื่อกรรมการ</td></tr>`}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+function populateCommitteeProjectSelects() {
+  const opts = state.projects.map((p) => `<option value="${p.id}">${esc(p.code)} — ${esc(p.name)}</option>`).join("");
+  if ($("cmProjectId")) $("cmProjectId").innerHTML = opts;
+  if ($("dupTargetProject")) $("dupTargetProject").innerHTML = opts;
+}
+
+window.openCommitteeModal = async function (orderId) {
+  state.editingCommitteeId = orderId;
+  populateCommitteeProjectSelects();
+  const copyBar = $("committeeCopyBar");
+  $("cmContactPicker").value = "";
+
+  if (orderId) {
+    copyBar.classList.add("hidden");
+    const res = await api(`/api/committees/${orderId}`);
+    const o = res.committee;
+    $("committeeModalTitle").textContent = `แก้ไขชุดคำสั่งคณะกรรมการ: ${o.order_no || o.order_title}`;
+    $("cmProjectId").value = String(o.project_id);
+    $("cmEffectivePeriod").value = o.effective_from_period || 1;
+    $("cmIsActive").value = String(Number(o.is_active) ? 1 : 0);
+    $("cmOrderNo").value = o.order_no || "";
+    $("cmOrderDate").value = o.order_date || "";
+    $("cmOrderTitle").value = o.order_title || "";
+    $("cmOrderSubject").value = o.order_subject || "";
+    $("cmDuties").value = o.duties || "";
+    $("cmSignerName").value = o.signer_name || "";
+    $("cmSignerPosition").value = o.signer_position || "";
+    $("cmNote").value = o.note || "";
+    state.committeeMembersDraft = (o.members || []).map((m) => ({
+      contact_id: m.contact_id || null,
+      prefix: m.prefix || "",
+      first_name: m.first_name || "",
+      last_name: m.last_name || "",
+      full_name: m.full_name || "",
+      position_text: m.position_text || "",
+      agency_text: m.agency_text || "",
+      role: m.role || "กรรมการ",
+      note: m.note || "",
+    }));
+  } else {
+    const pid = Number($("committeeProjectFilter")?.value || state.committeeFilterProjectId || state.activeProjectId || 0);
+    $("committeeModalTitle").textContent = "เพิ่มชุดคำสั่งคณะกรรมการตรวจรับ";
+    if (pid) $("cmProjectId").value = String(pid);
+    $("cmEffectivePeriod").value = 1;
+    $("cmIsActive").value = "1";
+    $("cmOrderNo").value = "";
+    $("cmOrderDate").value = "";
+    $("cmOrderTitle").value = "";
+    $("cmOrderSubject").value = "แต่งตั้ง คณะกรรมการตรวจรับพัสดุในงานจ้างที่ปรึกษา สำหรับการจ้างที่ปรึกษาเพื่อสำรวจ ออกแบบ ศึกษารายละเอียดเบื้องต้น ประเมินราคาความเหมาะสม และดำเนินการด้านสาธารณูปโภค โดยวิธีคัดเลือก";
+    $("cmDuties").value = "ทำการตรวจรับงานจ้างให้เป็นไปตามเงื่อนไขของสัญญาหรือข้อตกลงนั้น และให้รายงานผลการตรวจรับภายใน ๓ วันทำการนับแต่วันตรวจรับเสร็จ";
+    $("cmSignerName").value = "";
+    $("cmSignerPosition").value = "";
+    $("cmNote").value = "";
+    state.committeeMembersDraft = [];
+    addCommitteeMemberRow({ role: "ประธานกรรมการฯ" });
+
+    try {
+      const srcRes = await api(`/api/committees/copy-sources?project_id=${pid}`);
+      const sources = srcRes.sources || [];
+      if (sources.length) {
+        $("fCopyFromCommittee").innerHTML = `<option value="">-- เลือกชุดคำสั่งเดิมเพื่อคัดลอกรายชื่อ --</option>` +
+          sources.map((s) => `<option value="${s.id}">${esc(s.project_code)} • ${esc(s.order_no || s.order_title)} (งวด ${s.effective_from_period}, ${s.member_count} ท่าน)</option>`).join("");
+        copyBar.classList.remove("hidden");
+      } else {
+        copyBar.classList.add("hidden");
+      }
+    } catch {
+      copyBar.classList.add("hidden");
+    }
+  }
+  renderCommitteeMembersDraft();
+  openModal("committeeModal");
+};
+
+function addCommitteeMemberRow(data = {}) {
+  state.committeeMembersDraft.push({
+    contact_id: data.contact_id || null,
+    prefix: data.prefix || "",
+    first_name: data.first_name || "",
+    last_name: data.last_name || "",
+    full_name: data.full_name || "",
+    position_text: data.position_text || "",
+    agency_text: data.agency_text || "",
+    role: data.role || "กรรมการ",
+    note: data.note || "",
+  });
+}
+
+function renderCommitteeMembersDraft() {
+  const tbody = $("committeeMembersBody");
+  if (!tbody) return;
+  const rows = state.committeeMembersDraft;
+  if (!rows.length) {
+    tbody.innerHTML = `<tr><td colspan="8" class="text-center muted-text" style="padding:14px">ยังไม่มีรายชื่อ — กด "+ เพิ่มแถวกรรมการ" หรือดึงจาก Contacts ด้านบน</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = rows.map((m, idx) => `
+    <tr>
+      <td class="text-center">
+        <div class="order-move-btns">
+          <strong>${idx + 1}</strong>
+          <button type="button" ${idx === 0 ? "disabled" : ""} onclick="moveCommitteeMember(${idx}, -1)" title="เลื่อนขึ้น">&#9650;</button>
+          <button type="button" ${idx === rows.length - 1 ? "disabled" : ""} onclick="moveCommitteeMember(${idx}, 1)" title="เลื่อนลง">&#9660;</button>
+        </div>
+      </td>
+      <td><input type="text" list="committeePrefixList" class="input input-sm" style="width:100%" value="${esc(m.prefix)}" onchange="updateCommitteeMemberField(${idx}, 'prefix', this.value)" /></td>
+      <td><input type="text" class="input input-sm" style="width:100%" value="${esc(m.first_name)}" onchange="updateCommitteeMemberField(${idx}, 'first_name', this.value)" /></td>
+      <td><input type="text" class="input input-sm" style="width:100%" value="${esc(m.last_name)}" onchange="updateCommitteeMemberField(${idx}, 'last_name', this.value)" /></td>
+      <td><input type="text" class="input input-sm" style="width:100%" value="${esc(m.position_text)}" onchange="updateCommitteeMemberField(${idx}, 'position_text', this.value)" /></td>
+      <td><input type="text" class="input input-sm" style="width:100%" value="${esc(m.agency_text)}" onchange="updateCommitteeMemberField(${idx}, 'agency_text', this.value)" /></td>
+      <td><input type="text" list="committeeRoleList" class="input input-sm" style="width:100%" value="${esc(m.role)}" onchange="updateCommitteeMemberField(${idx}, 'role', this.value)" /></td>
+      <td class="text-center"><button type="button" class="btn btn-sm btn-danger-ghost" onclick="removeCommitteeMemberRow(${idx})">&times;</button></td>
+    </tr>
+  `).join("");
+}
+
+window.moveCommitteeMember = function (idx, dir) {
+  const target = idx + dir;
+  if (target < 0 || target >= state.committeeMembersDraft.length) return;
+  const arr = state.committeeMembersDraft;
+  [arr[idx], arr[target]] = [arr[target], arr[idx]];
+  renderCommitteeMembersDraft();
+};
+
+window.updateCommitteeMemberField = function (idx, field, val) {
+  const m = state.committeeMembersDraft[idx];
+  if (!m) return;
+  m[field] = val;
+  if (field === "prefix" || field === "first_name" || field === "last_name") {
+    const given = `${(m.prefix || "").trim()}${(m.first_name || "").trim()}`.trim();
+    const lname = (m.last_name || "").trim();
+    m.full_name = given && lname ? `${given} ${lname}` : (given || lname);
+  }
+};
+
+window.removeCommitteeMemberRow = function (idx) {
+  state.committeeMembersDraft.splice(idx, 1);
+  renderCommitteeMembersDraft();
+};
+
+function pickContactForCommittee() {
+  const raw = ($("cmContactPicker").value || "").trim();
+  if (!raw) return toast("กรุณาเลือกหรือพิมพ์ชื่อจาก Contacts", "err");
+  const c = state.contacts.find((x) => x.display_name.trim() === raw);
+  if (!c) return toast("ไม่พบรายชื่อนี้ในฐาน Contacts", "err");
+  const pfx = (c.prefix || "").trim();
+  const fname = (c.first_name || "").trim();
+  const lname = (c.last_name || "").trim();
+  const given = `${pfx}${fname}`.trim();
+  const fullNm = (given && lname) ? `${given} ${lname}` : c.display_name.trim();
+  const agencyTxt = [c.sub_agency, c.agency_full_name].filter(Boolean).join(" ").trim();
+  addCommitteeMemberRow({
+    contact_id: c.id,
+    prefix: pfx,
+    first_name: fname,
+    last_name: lname,
+    full_name: fullNm,
+    position_text: c.position || "",
+    agency_text: agencyTxt,
+    role: "กรรมการ",
+  });
+  $("cmContactPicker").value = "";
+  renderCommitteeMembersDraft();
+}
+
+function applyCopiedCommitteeData(o) {
+  if (!o) return;
+  $("cmOrderNo").value = o.order_no || "";
+  $("cmOrderDate").value = o.order_date || "";
+  $("cmOrderTitle").value = o.order_title ? `${o.order_title} (สำเนา)` : "";
+  $("cmOrderSubject").value = o.order_subject || "";
+  $("cmDuties").value = o.duties || "";
+  $("cmSignerName").value = o.signer_name || "";
+  $("cmSignerPosition").value = o.signer_position || "";
+  $("cmNote").value = o.note || "";
+  state.committeeMembersDraft = (o.members || []).map((m) => ({
+    contact_id: m.contact_id || null,
+    prefix: m.prefix || "",
+    first_name: m.first_name || "",
+    last_name: m.last_name || "",
+    full_name: m.full_name || "",
+    position_text: m.position_text || "",
+    agency_text: m.agency_text || "",
+    role: m.role || "กรรมการ",
+    note: m.note || "",
+  }));
+  renderCommitteeMembersDraft();
+  toast("ดึงข้อมูลชุดคำสั่งเดิมมาแก้ไขแล้ว");
+}
+
+async function saveCommitteeOrder() {
+  const projId = Number($("cmProjectId").value || 0);
+  if (!projId) return toast("กรุณาเลือกโครงการ", "err");
+  const payload = {
+    project_id: projId,
+    effective_from_period: Number($("cmEffectivePeriod").value || 1),
+    is_active: Number($("cmIsActive").value || 1),
+    order_no: $("cmOrderNo").value.trim(),
+    order_date: $("cmOrderDate").value,
+    order_title: $("cmOrderTitle").value.trim(),
+    order_subject: $("cmOrderSubject").value.trim(),
+    duties: $("cmDuties").value.trim(),
+    signer_name: $("cmSignerName").value.trim(),
+    signer_position: $("cmSignerPosition").value.trim(),
+    note: $("cmNote").value.trim(),
+    members: state.committeeMembersDraft,
+  };
+  if (!payload.order_no && !payload.order_title) {
+    return toast("กรุณาระบุเลขที่คำสั่งหรือชื่อชุดคำสั่ง", "err");
+  }
+  try {
+    if (state.editingCommitteeId) {
+      await api(`/api/committees/${state.editingCommitteeId}`, { method: "PUT", body: JSON.stringify(payload) });
+      toast("อัปเดตชุดคำสั่งคณะกรรมการเรียบร้อย");
+    } else {
+      await api(`/api/projects/${projId}/committees`, { method: "POST", body: JSON.stringify(payload) });
+      toast("บันทึกชุดคำสั่งคณะกรรมการเรียบร้อย");
+    }
+    state.committeeFilterProjectId = projId;
+    if ($("committeeProjectFilter")) $("committeeProjectFilter").value = String(projId);
+    closeModal("committeeModal");
+    await loadCommittees();
+  } catch (err) {
+    toast(err.message || "ไม่สามารถบันทึกชุดคำสั่งได้", "err");
+  }
+}
+
+window.openDuplicateCommitteeModal = function (orderId) {
+  const o = state.committees.find((x) => x.id === orderId);
+  if (!o) return;
+  state.duplicatingCommitteeId = orderId;
+  populateCommitteeProjectSelects();
+  $("dupTargetProject").value = String(o.project_id);
+  $("dupEffectivePeriod").value = o.effective_from_period || 1;
+  $("dupOrderNo").value = o.order_no || "";
+  $("dupOrderTitle").value = o.order_title ? `${o.order_title} (สำเนา)` : "";
+  openModal("committeeDupModal");
+};
+
+async function confirmDuplicateCommittee() {
+  if (!state.duplicatingCommitteeId) return;
+  const targetPid = Number($("dupTargetProject").value || 0);
+  if (!targetPid) return toast("กรุณาเลือกโครงการปลายทาง", "err");
+  const payload = {
+    target_project_id: targetPid,
+    effective_from_period: Number($("dupEffectivePeriod").value || 1),
+    order_no: $("dupOrderNo").value.trim(),
+    order_title: $("dupOrderTitle").value.trim(),
+  };
+  try {
+    await api(`/api/committees/${state.duplicatingCommitteeId}/duplicate`, { method: "POST", body: JSON.stringify(payload) });
+    closeModal("committeeDupModal");
+    state.committeeFilterProjectId = targetPid;
+    if ($("committeeProjectFilter")) $("committeeProjectFilter").value = String(targetPid);
+    toast("คัดลอกชุดคำสั่งคณะกรรมการเรียบร้อย");
+    await loadCommittees();
+  } catch (err) {
+    toast(err.message || "ไม่สามารถคัดลอกชุดคำสั่งได้", "err");
+  }
+}
+
+window.deleteCommitteeOrder = async function (orderId) {
+  if (!confirm("ยืนยันลบชุดคำสั่งคณะกรรมการนี้?")) return;
+  await api(`/api/committees/${orderId}`, { method: "DELETE" });
+  toast("ลบชุดคำสั่งเรียบร้อย");
+  await loadCommittees();
 };
 
 initApp().catch((err) => handleInitError(err));

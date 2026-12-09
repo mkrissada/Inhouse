@@ -9,7 +9,10 @@ import xml.etree.ElementTree as ET
 from http.server import ThreadingHTTPServer
 import openpyxl
 
-from db import get_conn, init_db, seed_default_unit_rates, ensure_dsn_unit_rates, seed_default_assignees, seed_default_work_titles
+from db import (
+    get_conn, init_db, seed_default_unit_rates, ensure_dsn_unit_rates,
+    seed_default_assignees, seed_default_work_titles, seed_default_committees
+)
 from server import AppHandler
 
 
@@ -32,6 +35,7 @@ def run_tests():
     ensure_dsn_unit_rates()
     seed_default_assignees()
     seed_default_work_titles()
+    seed_default_committees()
 
     srv = ThreadingHTTPServer(("127.0.0.1", 0), AppHandler)
     port = srv.server_address[1]
@@ -45,6 +49,9 @@ def run_tests():
     dsn_test_id = None
     assignee_id = None
     title_id = None
+    cm_amend_id = None
+    cm_dup_id = None
+    contact_test_id = None
     try:
         # 1. Static assets, health check, and HTTP/1.1 keep-alive
         for p in ["/", "/styles.css", "/app.js", "/favicon.ico"]:
@@ -121,12 +128,32 @@ def run_tests():
         assert st == 200
         assignee_id = json.loads(raw)["id"]
 
-        # Duplicate assignee should fail with 400
+        # Duplicate assignee and comma-containing assignee name should fail with 400
         try:
             http_req(base, "/api/assignees", method="POST", body={"name": "__TEST_ASSIGNEE_1__"})
             assert False, "Expected duplicate assignee to return 400"
         except urllib.error.HTTPError as e:
             assert e.code == 400
+
+        try:
+            http_req(base, "/api/assignees", method="POST", body={"name": "BAD, NAME"})
+            assert False, "Expected comma in assignee name to return 400"
+        except urllib.error.HTTPError as e:
+            assert e.code == 400
+
+        # Test contact creation with agency_code = สก. -> สำนักงานเลขานุการ
+        st, _, raw = http_req(base, "/api/contacts", method="POST", body={
+            "display_name": "คุณทดสอบ สก.",
+            "agency_code": "สก.",
+            "sub_agency": "ฝ่ายทั่วไป",
+            "position": "เจ้าหน้าที่ทดสอบ",
+        })
+        assert st == 200
+        contact_test_id = json.loads(raw)["id"]
+        st, _, raw = http_req(base, "/api/contacts")
+        test_contact = next(c for c in json.loads(raw)["contacts"] if c["id"] == contact_test_id)
+        assert test_contact["agency_code"] == "สก." and test_contact["agency_full_name"] == "สำนักงานเลขานุการ", test_contact
+        print("[PASS] Contact agency สก. -> สำนักงานเลขานุการ verified")
 
         st, _, raw = http_req(base, "/api/work-titles", method="POST", body={
             "title": "__TEST_TITLE_1__",
@@ -152,7 +179,7 @@ def run_tests():
             "request_date": "2026-12-05",
             "contact_name": contacts[0]["display_name"],
             "agency_code": "สวก.",
-            "assign_to": "__TEST_ASSIGNEE_1__",
+            "assign_to": "__TEST_ASSIGNEE_1__, SV Team",
             "actual_pct": 100,
             "result_summary": delivered_summary,
             "created_period_no": 1,
@@ -184,8 +211,8 @@ def run_tests():
         st, _, raw = http_req(base, f"/api/projects/{ih28['id']}/work-orders")
         ih28_wos = json.loads(raw)["work_orders"]
         updated_ro = next(w for w in ih28_wos if w["id"] == wo_id)
-        assert updated_ro["assign_to"] == "__TEST_ASSIGNEE_2__", updated_ro
-        print("[PASS] Assignee CRUD + duplicate rejection + rename propagation verified")
+        assert updated_ro["assign_to"] == "__TEST_ASSIGNEE_2__, SV Team", updated_ro
+        print("[PASS] Multi-assignee CRUD + comma/duplicate rejection + rename propagation verified")
 
         # Rename work title and verify propagation to work order
         st, _, _ = http_req(base, f"/api/work-titles/{title_id}", method="PUT", body={
@@ -259,7 +286,7 @@ def run_tests():
                 names = zf.namelist()
                 word_files = [n for n in names if n.startswith("Word/") and n.endswith(".docx")]
                 excel_files = [n for n in names if n.startswith("Excel/") and n.endswith(".xlsx")]
-                assert len(word_files) == 5, f"{label}: expected 5 word files, got {word_files}"
+                assert len(word_files) == 6, f"{label}: expected 6 word files, got {word_files}"
                 assert len(excel_files) == 4, f"{label}: expected 4 excel files, got {excel_files}"
 
                 # Validate every Word XML part and embedded Excel
@@ -289,6 +316,11 @@ def run_tests():
                                         assert progress_summary in txt, f"Expected Option 2 summary in {wf}"
                                         assert f"({delivered_summary})" not in txt, f"Double-wrapped Option 1 summary in {wf}"
                                         assert f"({progress_summary})" not in txt, f"Double-wrapped Option 2 summary in {wf}"
+                                    elif "รายชื่อคณะกรรมการตรวจรับ" in wf:
+                                        assert "นายประสิทธิ์ สถาปนฤทธิ์" in txt, f"Missing chairman in {wf}"
+                                        assert "นางสาวกุสุมา เกิดกุล" in txt, f"Missing 6th member in {wf}"
+                                        assert "ประธานกรรมการฯ" in txt, f"Missing chairman role in {wf}"
+                                        assert "๑๑๖/๒๕๖๙" in txt, f"Missing order no in {wf}"
                             elif part.startswith("word/embeddings/") and part.endswith(".xlsx"):
                                 openpyxl.load_workbook(io.BytesIO(wzip.read(part)))
 
@@ -296,13 +328,27 @@ def run_tests():
                 for ef in excel_files:
                     ewb = openpyxl.load_workbook(io.BytesIO(zf.read(ef)), data_only=False)
                     assert len(ewb.sheetnames) >= 2
+                    if "สรุปตาราง_Report_" in ef:
+                        assert "คณะกรรมการตรวจรับ" in ewb.sheetnames, f"Missing committee sheet in {ef}: {ewb.sheetnames}"
+                        if label == "IH-28 Period 1":
+                            ws_cm = ewb["คณะกรรมการตรวจรับ"]
+                            cm_vals = "\n".join(str(v) for row in ws_cm.iter_rows(values_only=True) for v in row if v is not None)
+                            for expected_name in [
+                                "นายประสิทธิ์ สถาปนฤทธิ์",
+                                "นางสาวหรรษา อมาตยกุล",
+                                "นายวิชัย กังวานศุภมงคล",
+                                "นายธนู ธาระเขตต์",
+                                "นายณรงค์รัฐ โมกขะสมิต",
+                                "นางสาวกุสุมา เกิดกุล",
+                            ]:
+                                assert expected_name in cm_vals, f"Missing {expected_name} in {ef} committee sheet"
                     if "สรุปมูลค่างาน_" in ef:
                         ws_dsn = ewb["dsn"]
                         dsn_hdrs = [ws_dsn.cell(3, c).value for c in range(1, 14)]
                         assert "มูลค่างานออกแบบ 100% (บาท)" in dsn_hdrs, dsn_hdrs
                         assert "ส่วนลดปรับยอด (บาท)" in dsn_hdrs, dsn_hdrs
                         assert "รวมมูลค่างาน Inhouse 60% (บาท)" in dsn_hdrs, dsn_hdrs
-            print(f"[PASS] ZIP Export verified for {label} ({len(zbytes):,} bytes, 5 Word + 4 Excel)")
+            print(f"[PASS] ZIP Export verified for {label} ({len(zbytes):,} bytes, 6 Word + 4 Excel)")
 
         # 5. Progress floor enforcement & Copy-Source APIs
         ih28_p2 = ih28["periods"][1]["id"]
@@ -468,9 +514,116 @@ def run_tests():
 
         print("[PASS] DSN 60% Inhouse BOQ, manual estimate & discounts (% and Baht) verified")
 
-        # Cleanup temporary test ROs from IH-28 in finally
+        # 7. Inspection Committee CRUD, Period Resolution, Duplication & Snapshot Isolation
+        st, _, raw = http_req(base, f"/api/projects/{ih28['id']}/committees")
+        assert st == 200
+        ih28_committees = json.loads(raw)["committees"]
+        assert len(ih28_committees) >= 1
+        base_cm = ih28_committees[0]
+        assert len(base_cm["members"]) == 6, base_cm
+
+        st, hdrs, docx_bytes = http_req(base, f"/api/periods/{ih28_p1}/export-file?type=committee")
+        assert st == 200 and len(docx_bytes) > 500
+        with zipfile.ZipFile(io.BytesIO(docx_bytes), "r") as wzip:
+            doc_xml = ET.fromstring(wzip.read("word/document.xml"))
+            doc_txt = "".join(doc_xml.itertext())
+            assert "นายประสิทธิ์ สถาปนฤทธิ์" in doc_txt
+            assert "นางสาวกุสุมา เกิดกุล" in doc_txt
+
+        # Add a mid-project amendment order effective from period 6
+        st, _, raw = http_req(base, f"/api/projects/{ih28['id']}/committees", method="POST", body={
+            "order_no": "คำสั่ง กรุงเทพมหานคร ที่ ๙๙๙/๒๕๗๐",
+            "order_date": "2027-04-01",
+            "order_title": "ชุดที่ 2 (แก้ไขเพิ่มเติมงวดที่ 6)",
+            "order_subject": "แก้ไขเปลี่ยนแปลงกรรมการตรวจรับพัสดุ",
+            "duties": "ตรวจรับงานตามสัญญา",
+            "signer_name": "นายประสิทธิ์ สถาปนฤทธิ์",
+            "signer_position": "รองผู้อำนวยการสำนักการโยธา",
+            "effective_from_period": 6,
+            "is_active": 1,
+            "members": [
+                {
+                    "prefix": "นาย",
+                    "first_name": "ทดสอบ",
+                    "last_name": "ประธานใหม่",
+                    "position_text": "รองผู้อำนวยการสำนักการโยธา",
+                    "agency_text": "สำนักการโยธา",
+                    "role": "ประธานกรรมการฯ",
+                },
+                {
+                    "prefix": "นางสาว",
+                    "first_name": "ทดสอบ",
+                    "last_name": "กรรมการใหม่",
+                    "position_text": "วิศวกรโยธาชำนาญการพิเศษ",
+                    "agency_text": "สำนักงานวิศวกรรมทาง",
+                    "role": "กรรมการ",
+                },
+            ],
+        })
+        assert st == 200
+        cm_amend_id = json.loads(raw)["id"]
+
+        ih28_p6 = next(p["id"] for p in ih28["periods"] if p["period_no"] == 6)
+        st, _, raw = http_req(base, f"/api/periods/{ih28_p1}/report-preview")
+        prev_p1 = json.loads(raw)["committee"]
+        assert prev_p1["id"] == base_cm["id"] and len(prev_p1["members"]) == 6
+
+        st, _, raw = http_req(base, f"/api/periods/{ih28_p6}/report-preview")
+        prev_p6 = json.loads(raw)["committee"]
+        assert prev_p6["id"] == cm_amend_id and len(prev_p6["members"]) == 2
+        assert prev_p6["members"][0]["full_name"] == "นายทดสอบ ประธานใหม่"
+
+        # Duplicate base committee to IH-27 and edit its member position to verify snapshot isolation
+        st, _, raw = http_req(base, f"/api/committees/{base_cm['id']}/duplicate", method="POST", body={
+            "target_project_id": ih27["id"],
+            "effective_from_period": 1,
+            "order_no": "คำสั่งทดสอบ IH-27",
+            "order_title": "ชุดทดสอบ IH-27",
+        })
+        assert st == 200
+        dup_cm = json.loads(raw)["committee"]
+        cm_dup_id = dup_cm["id"]
+        assert dup_cm["project_id"] == ih27["id"] and len(dup_cm["members"]) == 6
+
+        edited_members = dup_cm["members"]
+        edited_members[0]["position_text"] = "ตำแหน่งทดสอบที่แก้ไขเฉพาะ IH-27"
+        st, _, _ = http_req(base, f"/api/committees/{cm_dup_id}", method="PUT", body={
+            "project_id": ih27["id"],
+            "order_no": dup_cm["order_no"],
+            "order_date": dup_cm["order_date"],
+            "order_title": dup_cm["order_title"],
+            "order_subject": dup_cm["order_subject"],
+            "duties": dup_cm["duties"],
+            "signer_name": dup_cm["signer_name"],
+            "signer_position": dup_cm["signer_position"],
+            "effective_from_period": 1,
+            "is_active": 1,
+            "members": edited_members,
+        })
+        assert st == 200
+
+        st, _, raw = http_req(base, f"/api/periods/{ih27_p1}/report-preview")
+        ih27_cm = json.loads(raw)["committee"]
+        assert ih27_cm["members"][0]["position_text"] == "ตำแหน่งทดสอบที่แก้ไขเฉพาะ IH-27"
+
+        st, _, raw = http_req(base, f"/api/committees/{base_cm['id']}")
+        orig_cm = json.loads(raw)["committee"]
+        assert orig_cm["members"][0]["position_text"] == "รองผู้อำนวยการสำนักการโยธา", orig_cm["members"][0]
+        print("[PASS] Inspection Committee CRUD, period resolution, duplication & snapshot isolation verified")
+
+        # Cleanup temporary test ROs & committees in finally
         print("\nALL END-TO-END TESTS PASSED SUCCESSFULLY!")
     finally:
+        if cm_amend_id:
+            try:
+                http_req(base, f"/api/committees/{cm_amend_id}", method="DELETE")
+            except Exception:
+                pass
+        if cm_dup_id:
+            try:
+                http_req(base, f"/api/committees/{cm_dup_id}", method="DELETE")
+            except Exception:
+                pass
         if wo_id:
             try:
                 http_req(base, f"/api/work-orders/{wo_id}", method="DELETE")
@@ -489,6 +642,11 @@ def run_tests():
         if assignee_id:
             try:
                 http_req(base, f"/api/assignees/{assignee_id}", method="DELETE")
+            except Exception:
+                pass
+        if contact_test_id:
+            try:
+                http_req(base, f"/api/contacts/{contact_test_id}", method="DELETE")
             except Exception:
                 pass
         if title_id:

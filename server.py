@@ -14,12 +14,14 @@ import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from db import (
-    get_conn, init_db, seed_default_unit_rates, ensure_dsn_unit_rates, seed_default_assignees, seed_default_work_titles, get_period_context,
+    get_conn, init_db, seed_default_unit_rates, ensure_dsn_unit_rates, seed_default_assignees, seed_default_work_titles,
+    seed_default_committees, compose_member_full_name, get_committee_order_detail, get_period_context,
+    split_assignees, join_assignees,
     calculate_boq_item_raw, calculate_boq_item_total, apply_dsn_discount, normalize_agency, get_agency_full_name,
     THAI_MONTHS_SHORT, build_date_range_long, build_date_range_short
 )
 from word_exporter import (
-    generate_all_word_reports, generate_toc_docx, generate_ch2_tables_docx,
+    generate_all_word_reports, generate_toc_docx, generate_committee_docx, generate_ch2_tables_docx,
     generate_ch2_samples_docx, generate_ch3_docx, generate_ch4_docx
 )
 from excel_exporter import (
@@ -334,6 +336,84 @@ def _recalc_and_save_boq(
         WHERE id = ?
     """, (final_est, raw_before_discount, norm_d_type, norm_d_val, work_order_id))
     return final_est
+
+
+def _save_committee_members(conn, order_id, members_list):
+    """Replace all members of a committee order with normalized order and full names."""
+    cur = conn.cursor()
+    cur.execute("DELETE FROM committee_members WHERE committee_order_id = ?", (order_id,))
+    idx = 0
+    for m in members_list or []:
+        pfx = str(m.get("prefix") or "").strip()
+        fname = str(m.get("first_name") or "").strip()
+        lname = str(m.get("last_name") or "").strip()
+        full_nm = compose_member_full_name(pfx, fname, lname, m.get("full_name") or "")
+        if not full_nm:
+            continue
+        idx += 1
+        cid_raw = m.get("contact_id")
+        contact_id = int(cid_raw) if cid_raw not in (None, "", 0, "0") else None
+        if contact_id is not None:
+            exists = cur.execute("SELECT id FROM contacts WHERE id = ?", (contact_id,)).fetchone()
+            if not exists:
+                contact_id = None
+        cur.execute("""
+            INSERT INTO committee_members (
+                committee_order_id, contact_id, sort_order, prefix, first_name, last_name,
+                full_name, position_text, agency_text, role, note
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            order_id,
+            contact_id,
+            idx,
+            pfx,
+            fname,
+            lname,
+            full_nm,
+            str(m.get("position_text") or "").strip(),
+            str(m.get("agency_text") or "").strip(),
+            str(m.get("role") or "กรรมการ").strip() or "กรรมการ",
+            str(m.get("note") or "").strip(),
+        ))
+
+
+def _clone_committee_order(conn, src_order_id, target_project_id, overrides=None):
+    """Clone an existing committee_order and its snapshot members into target_project_id."""
+    src = get_committee_order_detail(conn, src_order_id)
+    if not src:
+        return None
+    ov = overrides or {}
+    eff_period = max(1, int(ov.get("effective_from_period") or src.get("effective_from_period") or 1))
+    order_no = str(ov["order_no"]).strip() if "order_no" in ov and ov["order_no"] is not None else src["order_no"]
+    order_title = str(ov["order_title"]).strip() if "order_title" in ov and ov["order_title"] is not None else (
+        src["order_title"] or f"คัดลอกจาก {src['project_code']}"
+    )
+    order_date = str(ov["order_date"]).strip() if "order_date" in ov and ov["order_date"] is not None else src["order_date"]
+    note = str(ov["note"]).strip() if "note" in ov and ov["note"] is not None else src["note"]
+    is_active = int(ov.get("is_active", 1))
+
+    cur = conn.cursor()
+    cur.execute("""
+        INSERT INTO committee_orders (
+            project_id, order_no, order_date, order_title, order_subject,
+            duties, signer_name, signer_position, effective_from_period, is_active, note
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, (
+        target_project_id,
+        order_no,
+        order_date,
+        order_title,
+        src.get("order_subject", ""),
+        src.get("duties", ""),
+        src.get("signer_name", ""),
+        src.get("signer_position", ""),
+        eff_period,
+        1 if is_active else 0,
+        note,
+    ))
+    new_id = cur.lastrowid
+    _save_committee_members(conn, new_id, src.get("members", []))
+    return new_id
 
 
 FAVICON_SVG = (
@@ -661,6 +741,7 @@ class AppHandler(BaseHTTPRequestHandler):
                     "unfinished_end": ctx["unfinished_end"],
                     "table_4_1": ctx["table_4_1"],
                     "table_4_2": ctx["table_4_2"],
+                    "committee": ctx["committee"],
                 })
 
             # GET /api/periods/<id>/export-zip
@@ -691,6 +772,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 xlsx_ctype = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                 generators = {
                     "toc": (f"สารบัญ_{code}-งวด{pno}.docx", docx_ctype, generate_toc_docx),
+                    "committee": (f"รายชื่อคณะกรรมการตรวจรับ_{code}-งวด{pno}.docx", docx_ctype, generate_committee_docx),
                     "ch2_tables": (f"บทที่2_ตารางรายละเอียดงาน_{code}-งวด{pno}.docx", docx_ctype, generate_ch2_tables_docx),
                     "ch2_samples": (f"บทที่2_ตัวอย่างงาน_{code}-งวด{pno}.docx", docx_ctype, generate_ch2_samples_docx),
                     "ch3": (f"บทที่3_งานงวดถัดไป_{code}-งวด{pno}.docx", docx_ctype, generate_ch3_docx),
@@ -741,6 +823,42 @@ class AppHandler(BaseHTTPRequestHandler):
                 ).fetchall()]
                 return self._send_json(200, {"contact": dict(c_row), "history": hist})
 
+            # GET /api/projects/<id>/committees
+            m = re.match(r"^/api/projects/(\d+)/committees$", path)
+            if m:
+                proj_id = int(m.group(1))
+                rows = conn.execute("""
+                    SELECT id FROM committee_orders
+                    WHERE project_id = ?
+                    ORDER BY effective_from_period ASC, id ASC
+                """, (proj_id,)).fetchall()
+                committees = [get_committee_order_detail(conn, r["id"]) for r in rows]
+                return self._send_json(200, {"committees": [c for c in committees if c]})
+
+            # GET /api/committees/copy-sources
+            if path == "/api/committees/copy-sources":
+                proj_id_str = (qs.get("project_id", [""])[0] or "").strip()
+                pref_pid = int(proj_id_str) if proj_id_str.isdigit() else 0
+                rows = conn.execute("""
+                    SELECT co.id, co.project_id, p.code AS project_code, p.name AS project_name,
+                           co.order_no, co.order_title, co.order_date, co.effective_from_period, co.is_active,
+                           (SELECT COUNT(*) FROM committee_members cm WHERE cm.committee_order_id = co.id) AS member_count
+                    FROM committee_orders co
+                    JOIN projects p ON p.id = co.project_id
+                    ORDER BY (CASE WHEN co.project_id = ? THEN 0 ELSE 1 END) ASC,
+                             co.project_id DESC, co.effective_from_period DESC, co.id DESC
+                """, (pref_pid,)).fetchall()
+                return self._send_json(200, {"sources": [dict(r) for r in rows]})
+
+            # GET /api/committees/<id>
+            m = re.match(r"^/api/committees/(\d+)$", path)
+            if m:
+                oid = int(m.group(1))
+                detail = get_committee_order_detail(conn, oid)
+                if not detail:
+                    return self._send_json(404, {"error": "Committee order not found"})
+                return self._send_json(200, {"committee": detail})
+
             return self._send_json(404, {"error": "API endpoint not found"})
         except Exception as e:
             return self._handle_api_exception(e)
@@ -771,6 +889,9 @@ class AppHandler(BaseHTTPRequestHandler):
                         INSERT INTO periods (project_id, period_no, month_label, date_range_text, start_date, end_date, contract_amount, target_amount, status)
                         VALUES (?, ?, ?, ?, '', '', ?, ?, 'draft')
                     """, (pid, pno, f"งวด {pno}", f"งวดที่ {pno}", mb, mt))
+                copy_cm_raw = data.get("copy_committee_from_id")
+                if copy_cm_raw not in (None, "", 0, "0"):
+                    _clone_committee_order(conn, int(copy_cm_raw), pid, {"effective_from_period": 1})
                 conn.commit()
                 return self._send_json(200, {"id": pid})
 
@@ -869,7 +990,7 @@ class AppHandler(BaseHTTPRequestHandler):
                     contact_name,
                     ag,
                     sub_agency,
-                    data.get("assign_to", "").strip(),
+                    join_assignees(data.get("assign_to", "")),
                     data.get("complete_date", ""),
                     act_pct,
                     float(data.get("estimated_value", 0) or 0),
@@ -997,6 +1118,8 @@ class AppHandler(BaseHTTPRequestHandler):
                 name = (data.get("name") or "").strip()
                 if not name:
                     return self._send_json(400, {"error": "กรุณาระบุชื่อผู้รับผิดชอบ"})
+                if "," in name:
+                    return self._send_json(400, {"error": "ชื่อผู้รับผิดชอบห้ามมีเครื่องหมายจุลภาค (,)"})
                 cur = conn.cursor()
                 dup = cur.execute("SELECT id FROM assignees WHERE TRIM(name) = ?", (name,)).fetchone()
                 if dup:
@@ -1054,6 +1177,67 @@ class AppHandler(BaseHTTPRequestHandler):
                 _log_contact_history(conn, cid, ag, sub_ag, pos, data.get("effective_date", ""), data.get("note", "เพิ่มรายชื่อเริ่มต้น"))
                 conn.commit()
                 return self._send_json(200, {"id": cid})
+
+            # POST /api/projects/<id>/committees
+            m = re.match(r"^/api/projects/(\d+)/committees$", path)
+            if m:
+                proj_id = int(m.group(1))
+                proj = conn.execute("SELECT id FROM projects WHERE id = ?", (proj_id,)).fetchone()
+                if not proj:
+                    return self._send_json(404, {"error": "Project not found"})
+                order_no = str(data.get("order_no") or "").strip()
+                order_title = str(data.get("order_title") or "").strip()
+                if not order_no and not order_title:
+                    return self._send_json(400, {"error": "กรุณาระบุเลขที่คำสั่งหรือชื่อชุดคำสั่ง"})
+                eff_period = int(data.get("effective_from_period") or 1)
+                if eff_period < 1:
+                    return self._send_json(400, {"error": "งวดที่มีผลต้องตั้งแต่ 1 ขึ้นไป"})
+                if not order_title:
+                    order_title = f"ชุดคำสั่งงวดที่ {eff_period}"
+                cur = conn.cursor()
+                cur.execute("""
+                    INSERT INTO committee_orders (
+                        project_id, order_no, order_date, order_title, order_subject,
+                        duties, signer_name, signer_position, effective_from_period, is_active, note
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    proj_id,
+                    order_no,
+                    str(data.get("order_date") or "").strip(),
+                    order_title,
+                    str(data.get("order_subject") or "").strip(),
+                    str(data.get("duties") or "").strip(),
+                    str(data.get("signer_name") or "").strip(),
+                    str(data.get("signer_position") or "").strip(),
+                    eff_period,
+                    1 if int(data.get("is_active", 1)) else 0,
+                    str(data.get("note") or "").strip(),
+                ))
+                oid = cur.lastrowid
+                _save_committee_members(conn, oid, data.get("members", []))
+                conn.commit()
+                return self._send_json(200, {"id": oid, "committee": get_committee_order_detail(conn, oid)})
+
+            # POST /api/committees/<id>/duplicate
+            m = re.match(r"^/api/committees/(\d+)/duplicate$", path)
+            if m:
+                src_id = int(m.group(1))
+                src = conn.execute("SELECT project_id FROM committee_orders WHERE id = ?", (src_id,)).fetchone()
+                if not src:
+                    return self._send_json(404, {"error": "Committee order not found"})
+                target_pid = int(data.get("target_project_id") or src["project_id"])
+                proj = conn.execute("SELECT id FROM projects WHERE id = ?", (target_pid,)).fetchone()
+                if not proj:
+                    return self._send_json(404, {"error": "Target project not found"})
+                overrides = {}
+                for k in ("effective_from_period", "order_no", "order_title", "order_date", "note", "is_active"):
+                    if k in data and data[k] is not None and (k != "effective_from_period" or str(data[k]).strip() != ""):
+                        overrides[k] = data[k]
+                if "effective_from_period" in overrides and int(overrides["effective_from_period"]) < 1:
+                    return self._send_json(400, {"error": "งวดที่มีผลต้องตั้งแต่ 1 ขึ้นไป"})
+                new_id = _clone_committee_order(conn, src_id, target_pid, overrides)
+                conn.commit()
+                return self._send_json(200, {"id": new_id, "committee": get_committee_order_detail(conn, new_id)})
 
             return self._send_json(404, {"error": "POST endpoint not found"})
         except Exception as e:
@@ -1113,7 +1297,7 @@ class AppHandler(BaseHTTPRequestHandler):
                     contact_name,
                     ag,
                     sub_agency,
-                    data.get("assign_to", "").strip(),
+                    join_assignees(data.get("assign_to", "")),
                     data.get("complete_date", ""),
                     new_actual_pct,
                     data.get("result_summary", "").strip(),
@@ -1210,6 +1394,8 @@ class AppHandler(BaseHTTPRequestHandler):
                 name = (data.get("name") or "").strip()
                 if not name:
                     return self._send_json(400, {"error": "กรุณาระบุชื่อผู้รับผิดชอบ"})
+                if "," in name:
+                    return self._send_json(400, {"error": "ชื่อผู้รับผิดชอบห้ามมีเครื่องหมายจุลภาค (,)"})
                 dup = cur.execute("SELECT id FROM assignees WHERE TRIM(name) = ? AND id != ?", (name, a_id)).fetchone()
                 if dup:
                     return self._send_json(400, {"error": "มีชื่อผู้รับผิดชอบนี้อยู่แล้ว"})
@@ -1220,10 +1406,19 @@ class AppHandler(BaseHTTPRequestHandler):
                     (name, wg, note, a_id),
                 )
                 if old_row["name"].strip() != name:
-                    cur.execute(
-                        "UPDATE work_orders SET assign_to = ? WHERE TRIM(assign_to) = TRIM(?)",
-                        (name, old_row["name"]),
-                    )
+                    old_nm = old_row["name"].strip()
+                    wo_rows = cur.execute(
+                        "SELECT id, assign_to FROM work_orders WHERE assign_to LIKE ?",
+                        (f"%{old_nm}%",),
+                    ).fetchall()
+                    for wr in wo_rows:
+                        parts = split_assignees(wr["assign_to"])
+                        if old_nm in parts:
+                            new_parts = [name if p == old_nm else p for p in parts]
+                            cur.execute(
+                                "UPDATE work_orders SET assign_to = ? WHERE id = ?",
+                                (join_assignees(new_parts), wr["id"]),
+                            )
                 conn.commit()
                 return self._send_json(200, {"ok": True})
 
@@ -1254,6 +1449,48 @@ class AppHandler(BaseHTTPRequestHandler):
                     )
                 conn.commit()
                 return self._send_json(200, {"ok": True})
+
+            # PUT /api/committees/<id>
+            m = re.match(r"^/api/committees/(\d+)$", path)
+            if m:
+                oid = int(m.group(1))
+                cur = conn.cursor()
+                old_row = cur.execute("SELECT * FROM committee_orders WHERE id = ?", (oid,)).fetchone()
+                if not old_row:
+                    return self._send_json(404, {"error": "Committee order not found"})
+                order_no = str(data.get("order_no") or "").strip()
+                order_title = str(data.get("order_title") or "").strip()
+                if not order_no and not order_title:
+                    return self._send_json(400, {"error": "กรุณาระบุเลขที่คำสั่งหรือชื่อชุดคำสั่ง"})
+                eff_period = int(data.get("effective_from_period") or 1)
+                if eff_period < 1:
+                    return self._send_json(400, {"error": "งวดที่มีผลต้องตั้งแต่ 1 ขึ้นไป"})
+                if not order_title:
+                    order_title = f"ชุดคำสั่งงวดที่ {eff_period}"
+                target_pid = int(data.get("project_id") or old_row["project_id"])
+                cur.execute("""
+                    UPDATE committee_orders SET
+                        project_id = ?, order_no = ?, order_date = ?, order_title = ?, order_subject = ?,
+                        duties = ?, signer_name = ?, signer_position = ?, effective_from_period = ?, is_active = ?, note = ?
+                    WHERE id = ?
+                """, (
+                    target_pid,
+                    order_no,
+                    str(data.get("order_date") or "").strip(),
+                    order_title,
+                    str(data.get("order_subject") or "").strip(),
+                    str(data.get("duties") or "").strip(),
+                    str(data.get("signer_name") or "").strip(),
+                    str(data.get("signer_position") or "").strip(),
+                    eff_period,
+                    1 if int(data.get("is_active", 1)) else 0,
+                    str(data.get("note") or "").strip(),
+                    oid,
+                ))
+                if "members" in data and isinstance(data["members"], list):
+                    _save_committee_members(conn, oid, data["members"])
+                conn.commit()
+                return self._send_json(200, {"ok": True, "committee": get_committee_order_detail(conn, oid)})
 
             return self._send_json(404, {"error": "PUT endpoint not found"})
         except Exception as e:
@@ -1296,6 +1533,12 @@ class AppHandler(BaseHTTPRequestHandler):
                 conn.commit()
                 return self._send_json(200, {"ok": True})
 
+            m = re.match(r"^/api/committees/(\d+)$", path)
+            if m:
+                conn.execute("DELETE FROM committee_orders WHERE id = ?", (int(m.group(1)),))
+                conn.commit()
+                return self._send_json(200, {"ok": True})
+
             return self._send_json(404, {"error": "DELETE endpoint not found"})
         except Exception as e:
             return self._handle_api_exception(e)
@@ -1330,6 +1573,7 @@ def run_server(host="127.0.0.1", port=8765, open_browser=False):
     ensure_dsn_unit_rates()
     seed_default_assignees()
     seed_default_work_titles()
+    seed_default_committees()
     srv = RobustThreadingHTTPServer((host, port), AppHandler)
     print(f"NUMAP In-House Web App running at {url}")
     if open_browser:
